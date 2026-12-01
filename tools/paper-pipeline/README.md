@@ -50,6 +50,8 @@ npm run fill-inbox -- --source "/path/to/papers" --count 3
 
 初回やログイン切れのときは Chrome が開くので、Google（NotebookLM）、SciSpace、Edu Share にログインしてください。`--headless` では通常ウィンドウを出さず、ログインや追加確認のときだけ画面を出して、終わったらヘッドレスに戻します。同じプロファイルを画面付きと同時には開かないでください。
 
+SciSpace のログインを求められたら、Chrome の SciSpace タブでログインしてください。指定フォルダの Files 表が表示されるまで最大 15 分待ちます。開けない場合は終了コード 15 で実行を停止し、論文ごとの失敗回数は増やしません。フォルダの診断は `logs/scispace-access/` にあり、スクリーンショット、既知のエラー文言、フォルダ・セッション API の HTTP ステータスを確認できます。
+
 ```bash
 npm start -- --headless
 # または .env に HEADLESS=1

@@ -1,7 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { applyExtractedCard, fillMissingSciSpaceTitle } from "./scispace.ts";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Page, Response } from "playwright";
+import { applyExtractedCard, fillMissingSciSpaceTitle, waitUntilSpecifiedFolderReady } from "./scispace.ts";
 import { reconcileMetaFromFilesPaste } from "../scispace-card.ts";
+import { LoginWaitTimeoutError } from "../human.ts";
+import { SCISPACE_HEADED_FOLDER_TIMEOUT_MS } from "../scispace-files-view.ts";
 import { emptyState } from "../state.ts";
 
 const fallbackTitle = "Comparing Sparse Matrix Algorithms for Graph Analysis";
@@ -1018,7 +1024,6 @@ test("issue 335: filterFilesList は例外発生時でも finally で検索欄�
 });
 
 test("issue 335: waitUntilSpecifiedFolderReady は0件表示または検索語があるとき検索欄を空にして表を復元する", async () => {
-  const { waitUntilSpecifiedFolderReady } = await import("./scispace.ts");
   let searchVal = "LeftoverSearch";
   let hasTable = false;
 
@@ -1028,6 +1033,7 @@ test("issue 335: waitUntilSpecifiedFolderReady は0件表示または検索語�
     goto: async () => {},
     url: () => "https://example.test/folder",
     title: async () => "Folder Title",
+    on: () => {},
     locator: (selector: string) => {
       if (selector.includes("folder-toolbar-search-input")) {
         return {
@@ -1088,6 +1094,68 @@ test("issue 335: waitUntilSpecifiedFolderReady は0件表示または検索語�
   await waitUntilSpecifiedFolderReady(page, "https://example.test/folder");
   assert.equal(searchVal, "");
   assert.equal(hasTable, true);
+});
+
+test("画面付き SciSpace の待機期限を過ぎると診断を保存して論文処理を中断する", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "scispace-access-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.mock.timers.enable({ apis: ["Date"], now: 0 });
+  const origin = "https://scispace.com";
+  const folderUrl = `${origin}/folder/notebooks-enu289ww`;
+  let url = "about:blank";
+  let respond: (response: Response) => void;
+  let homeClosed = false;
+  const homeControls = {
+    first: () => homeControls,
+    filter: () => homeControls,
+    waitFor: async () => {},
+    isVisible: async () => true,
+  };
+  const home = {
+    on: () => {},
+    goto: async () => t.mock.timers.tick(SCISPACE_HEADED_FOLDER_TIMEOUT_MS),
+    url: () => `${origin}/`,
+    isClosed: () => false,
+    close: async () => { homeClosed = true; },
+    bringToFront: async () => {},
+    locator: () => ({ getByText: () => homeControls }),
+    getByText: () => homeControls,
+  };
+  const page = {
+    url: () => url,
+    on: (_event: string, listener: typeof respond) => { respond = listener; },
+    goto: async (target: string) => {
+      url = target;
+      for (const [path, status] of [["library/collection/enu289ww", 404], ["auth/session", 200]] as const) {
+        respond({
+          url: () => `${origin}/api/${path}?sample=omitted`,
+          status: () => status,
+          request: () => ({ method: () => "GET" }),
+        } as Response);
+      }
+    },
+    context: () => ({ newPage: async () => home }),
+    isClosed: () => false,
+    evaluate: async () => true,
+    title: async () => "Folder | SciSpace",
+    locator: () => ({
+      first: () => ({ isVisible: async () => false }),
+      innerText: async () => "This folder no longer exists. Other page text.",
+    }),
+    screenshot: async () => Buffer.from("screenshot"),
+  } as unknown as Page;
+  await assert.rejects(
+    waitUntilSpecifiedFolderReady(page, folderUrl, { headed: true, diagnosticsRoot: root }),
+    (err) => err instanceof LoginWaitTimeoutError && /auth_required.*HTTP 404/.test(err.message),
+  );
+  const [dir] = readdirSync(root);
+  assert.equal(homeClosed, true);
+  assert.equal(readFileSync(join(root, dir, "folder.png"), "utf8"), "screenshot");
+  assert.deepEqual(JSON.parse(readFileSync(join(root, dir, "status.json"), "utf8")), {
+    reason: "auth_required: SciSpace のログインが必要（This folder no longer exists. / フォルダ API HTTP 404 / ホームに Login または Sign up for free が表示）",
+    bodyExcerpt: "This folder no longer exists.",
+    apiStatus: { folder: 404, session: 200 },
+  });
 });
 
 test("issue 337: isRecordPageConfirmedForPaper はファイル名または題名が出ていることのみを今の論文として確認する", async () => {

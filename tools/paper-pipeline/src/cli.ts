@@ -18,6 +18,7 @@ import {
 } from "./human.ts";
 import { isMainModule } from "./orchestrate.ts";
 import { maybeLoginEduShare } from "./steps/edushare.ts";
+import { SciSpaceFolderLoginError, waitUntilSpecifiedFolderReady } from "./steps/scispace.ts";
 import { listEduMaterialRepairPdfs, listExistingWorkPapers, listInboxPdfs, listRawPasteRepairPdfs, listStudioFollowupPdfs, listVideoRepairPdfs, listWorkPdfs, mergeInboxAndVideoRepair } from "./inbox.ts";
 import { error as logError, firstLine, log, warn } from "./log.ts";
 import {
@@ -67,7 +68,11 @@ export async function revealForLogin(
   session: BrowserSession,
   cfg: AppConfig,
   err: NeedVisibleChromeError,
-  deps: { relaunch?: typeof relaunch; waitUntilUnblocked?: typeof waitUntilUnblocked } = {},
+  deps: {
+    relaunch?: typeof relaunch;
+    waitUntilUnblocked?: typeof waitUntilUnblocked;
+    waitForSciSpaceFolder?: typeof waitUntilSpecifiedFolderReady;
+  } = {},
 ): Promise<BrowserSession> {
   const restart = deps.relaunch ?? relaunch;
   const waitForLogin = deps.waitUntilUnblocked ?? waitUntilUnblocked;
@@ -80,20 +85,25 @@ export async function revealForLogin(
       <meta charset="utf-8">
       <title>ログインが必要です | Edu Share</title>
       <h1>ログインまたは追加確認が必要です</h1>
-      <p>左隣のタブを開いて、ログインまたは追加確認を完了してください。</p>
+      <p>サービスのタブを開いて、ログインまたは追加確認を完了してください。</p>
       <p>最大 ${LOGIN_WAIT_MINUTES} 分待ちます。完了すると論文の処理を再開します。</p>
     </html>
   `);
   await notice.bringToFront();
-  if (err.url) {
-    await session.page.goto(err.url, { waitUntil: "domcontentloaded", timeout: 30_000 }).catch(() => {
-      warn(`${err.context}: ログイン先の読み込みに失敗しました。画面での確認を待ちます`);
-    });
+  if (err instanceof SciSpaceFolderLoginError) {
+    const waitForFolder = deps.waitForSciSpaceFolder ?? waitUntilSpecifiedFolderReady;
+    await waitForFolder(session.page, err.url, { headed: true });
+  } else {
+    if (err.url) {
+      await session.page.goto(err.url, { waitUntil: "domcontentloaded", timeout: 30_000 }).catch(() => {
+        warn(`${err.context}: ログイン先の読み込みに失敗しました。画面での確認を待ちます`);
+      });
+    }
+    if (err.context === "Edu Share") {
+      await maybeLoginEduShare(session.page, cfg.eduShareBaseUrl, cfg.eduShareEmail, cfg.eduSharePassword);
+    }
+    await waitForLogin(session.page, err.context);
   }
-  if (err.context === "Edu Share") {
-    await maybeLoginEduShare(session.page, cfg.eduShareBaseUrl, cfg.eduShareEmail, cfg.eduSharePassword);
-  }
-  await waitForLogin(session.page, err.context);
   if (cfg.headed) {
     await notice.close().catch(() => undefined);
     return session;
@@ -101,7 +111,7 @@ export async function revealForLogin(
   const resume = session.page.url();
   log("ログインが終わったので Chrome をヘッドレスに戻します");
   session = await restart(session, withHeaded(cfg, false));
-  if (resume && !looksLikeLoginUrl(resume)) {
+  if (!(err instanceof SciSpaceFolderLoginError) && resume && !looksLikeLoginUrl(resume)) {
     await session.page.goto(resume, { waitUntil: "domcontentloaded", timeout: 30_000 }).catch(() => undefined);
   }
   return session;
@@ -121,6 +131,7 @@ export async function runCatchingLogin<T>(
   deps: RunCatchingLoginDeps = {},
 ): Promise<{ session: BrowserSession; value: T }> {
   let current = session;
+  let recoveredSciSpace = false;
   for (let i = 0; i < 3; i++) {
     try {
       return { session: current, value: await fn(current.page) };
@@ -141,6 +152,12 @@ export async function runCatchingLogin<T>(
         }
         process.exitCode = EXIT_LOGIN_REQUIRED;
         process.exit(EXIT_LOGIN_REQUIRED);
+      }
+      if (e instanceof SciSpaceFolderLoginError) {
+        if (recoveredSciSpace || i === 2) {
+          throw new LoginWaitTimeoutError("SciSpace", `画面付きでの確認後もヘッドレスでフォルダを開けません（${e.reason}）`);
+        }
+        recoveredSciSpace = true;
       }
       const reveal = deps.reveal ?? revealForLogin;
       current = await reveal(current, cfg, e);
