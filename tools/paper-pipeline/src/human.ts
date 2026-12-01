@@ -14,6 +14,14 @@ export function isInteractiveUi(): boolean {
 }
 
 export const EXIT_LOGIN_REQUIRED = 15;
+export const LOGIN_WAIT_MINUTES = 15;
+
+export class LoginWaitTimeoutError extends Error {
+  constructor(context: string) {
+    super(`${context}: ログイン待ちがタイムアウトしました`);
+    this.name = "LoginWaitTimeoutError";
+  }
+}
 
 /** ヘッドレス中にログイン画面へ来た。呼び出し側が画面付きへ切り替える */
 export class NeedVisibleChromeError extends Error {
@@ -126,25 +134,26 @@ export async function looksLikeCaptcha(page: Page): Promise<boolean> {
 
 export async function waitUntilUnblocked(page: Page, context: string): Promise<void> {
   const start = Date.now();
-  const limit = 15 * 60_000;
+  const limit = LOGIN_WAIT_MINUTES * 60_000;
   let lastBeat = 0;
   while (Date.now() - start < limit) {
     if (page.isClosed()) throw new Error(`${context}: 待ち中にブラウザが閉じられました`);
-    if (
-      !(await looksLikeGoogleLogin(page)) &&
-      !(await looksLikeCaptcha(page)) &&
-      !(await looksLikeBotChallenge(page))
-    ) {
-      return;
-    }
+    const blocked =
+      !/^https?:\/\//i.test(page.url()) ||
+      (await looksLikeGoogleLogin(page)) ||
+      (await looksLikeCaptcha(page)) ||
+      (await looksLikeBotChallenge(page));
+    const remaining = limit - (Date.now() - start);
+    if (remaining <= 0) break;
+    if (!blocked) return;
     if (Date.now() - lastBeat >= 30_000) {
       lastBeat = Date.now();
-      const left = Math.max(0, Math.round((limit - (Date.now() - start)) / 1000));
+      const left = Math.ceil(remaining / 1000);
       log(`${context}: ログイン待ち（残り約 ${left}s）`);
     }
-    await sleep(2000);
+    await sleep(Math.min(2000, remaining));
   }
-  throw new Error(`${context}: ログイン待ちがタイムアウトしました`);
+  throw new LoginWaitTimeoutError(context);
 }
 
 export async function pauseIfBlocked(page: Page, context: string): Promise<void> {

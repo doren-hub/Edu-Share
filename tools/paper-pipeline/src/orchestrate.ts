@@ -502,6 +502,14 @@ export async function orchestrate(
     const code = await deps.runWorker(args, onStudioQuota);
     await deps.sleep(CHROME_UNLOCK_MS);
 
+    if (code === EXIT_LOGIN_REQUIRED) {
+      loginRequired = true;
+      logError(
+        `オーケストレータ: ${track.item.filename} のログインまたは追加確認が完了しなかったため終了します（終了コード: ${code}）`,
+      );
+      break;
+    }
+
     const stateAfter = loadPaperState(track.item);
     const progressMade = detectProgress(stateBefore, stateAfter, code);
 
@@ -516,14 +524,6 @@ export async function orchestrate(
       waitingSince = 0;
     } else if (waitingSince === 0) {
       waitingSince = Date.now();
-    }
-
-    if (code === EXIT_LOGIN_REQUIRED) {
-      loginRequired = true;
-      logError(
-        `オーケストレータ: ${track.item.filename} でログインまたは追加確認が必要です。--no-reveal-login のためパイプラインを終了します`,
-      );
-      break;
     }
 
     if (code === EXIT_QUOTA) {

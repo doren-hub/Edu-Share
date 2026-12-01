@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { execFileSync, execSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -20,7 +20,7 @@ import {
 } from "./scheduled-run.ts";
 import { EXIT_QUOTA, EXIT_QUOTA_UNAVAILABLE, type NotebookQuotaConfig } from "./notebook-quota.ts";
 import { humanPauseMode, NeedVisibleChromeError } from "./human.ts";
-import { runCatchingLogin } from "./cli.ts";
+import { revealForLogin, runCatchingLogin } from "./cli.ts";
 import type { AppConfig } from "./config.ts";
 import type { BrowserSession } from "./browser.ts";
 
@@ -413,31 +413,61 @@ test("runCatchingLogin: noRevealLogin 時に closeBrowser を呼んでから pro
   assert.deepEqual(events, ["closeBrowser", "exit:15"]);
 });
 
-test("runCatchingLogin: noRevealLogin が偽のときは reveal を呼んで再試行する", async () => {
-  const dummySession = { page: {} } as unknown as BrowserSession;
-  const cfg = { noRevealLogin: false } as AppConfig;
-
-  let revealCount = 0;
-  let attempt = 0;
+test("runCatchingLogin: 遷移エラー後も Chrome でログインを待ち、ヘッドレスに戻して同じ処理を再試行する", async () => {
+  const before = { page: {} } as BrowserSession;
+  const loginUrl = "https://accounts.google.com/signin";
+  const resumeUrl = "https://notebooklm.google.com/";
+  const events: string[] = [];
+  const visible = {
+    page: {
+      goto: async (url: string) => {
+        events.push(`goto:${url}`);
+        throw new Error("navigation timeout after redirect");
+      },
+      url: () => resumeUrl,
+    },
+    context: {
+      newPage: async () => ({
+        setContent: async (content: string) => {
+          assert.match(content, /<title>ログインが必要です/);
+          assert.match(content, /最大 15 分待ちます/);
+        },
+        bringToFront: async () => events.push("notice"),
+      }),
+    },
+  } as unknown as BrowserSession;
+  const after = {
+    page: { goto: async (url: string) => events.push(`resume:${url}`) },
+  } as unknown as BrowserSession;
+  const cfg = { headed: false, noRevealLogin: false } as AppConfig;
 
   const result = await runCatchingLogin(
-    dummySession,
+    before,
     cfg,
-    async () => {
-      if (attempt++ === 0) {
-        throw new NeedVisibleChromeError("SciSpace", "https://scispace.com/login", "ログイン");
-      }
+    async (page) => {
+      if (page === before.page) throw new NeedVisibleChromeError("NotebookLM", loginUrl);
+      assert.equal(page, after.page);
+      events.push("retry");
       return "success_after_login";
     },
     {
-      reveal: async (s) => {
-        revealCount++;
-        return s;
-      },
+      reveal: (session, config, err) => revealForLogin(session, config, err, {
+        relaunch: async (previous, nextConfig) => {
+          assert.equal(previous, nextConfig.headed ? before : visible);
+          events.push(nextConfig.headed ? "headed" : "headless");
+          return nextConfig.headed ? visible : after;
+        },
+        waitUntilUnblocked: async (page, context) => {
+          assert.equal(page, visible.page);
+          assert.equal(context, "NotebookLM");
+          events.push("wait");
+        },
+      }),
     },
   );
 
-  assert.equal(revealCount, 1);
+  assert.deepEqual(events, ["headed", "notice", `goto:${loginUrl}`, "wait", "headless", `resume:${resumeUrl}`, "retry"]);
+  assert.equal(result.session, after);
   assert.equal(result.value, "success_after_login");
 });
 
@@ -469,6 +499,58 @@ test("scripts/scheduled-run.sh: fill-inbox の権限エラー (17) を検知し�
   // inbox が空の場合はパイプラインを実行せず exit 17 で終わること
   assert.match(script, /if \[ "\$INBOX_COUNT" -eq 0 \]; then/);
   assert.match(script, /exit 17/);
+});
+
+test("scripts/scheduled-run.sh: ログイン待ちの間は次の起動をスキップし、タイムアウトで 15 を返してロックを解放する", (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), "test-sched-login-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const scriptPath = fileURLToPath(new URL("../scripts/scheduled-run.sh", import.meta.url));
+  const mockNpm = join(tmp, "npm");
+  const lockDir = join(tmp, "lock");
+  const logFile = join(tmp, "scheduled.log");
+
+  writeFileSync(mockNpm, `#!/bin/sh
+set -eu
+[ "$SECOND_RUN" != 1 ] || {
+  echo "ERROR: second run reached npm"
+  exit 92
+}
+case "$*" in
+  "run --silent scheduled-decide -- --env")
+    printf 'NEEDS_FILL=false\\nINBOX_COUNT=5\\n'
+    ;;
+  "start -- --headless --exit-on-quota")
+    test "$PAPER_PIPELINE_MANUAL_LOGIN" = 1
+    echo "ログイン待ちを開始"
+    test -f "$SCHEDULED_LOCK_DIR/pid"
+    SECOND_RUN=1 /bin/bash "$SCHEDULED_TEST_SCRIPT"
+    echo "ログイン待ちがタイムアウトしました"
+    exit 15
+    ;;
+  *)
+    echo "ERROR: unexpected npm arguments: $*"
+    exit 93
+    ;;
+esac
+`, { mode: 0o755 });
+
+  assert.throws(() => execFileSync("/bin/bash", [scriptPath], {
+    env: {
+      ...process.env,
+      PATH: [tmp, "/opt/homebrew/bin", "/usr/local/bin", join(homedir(), ".nvm/current/bin"), process.env.PATH].join(":"),
+      SECOND_RUN: "0",
+      SCHEDULED_TEST_SCRIPT: scriptPath,
+      SCHEDULED_LOCK_DIR: lockDir,
+      SCHEDULED_LOG_FILE: logFile,
+    },
+    timeout: 10_000,
+    stdio: "pipe",
+  }), { status: EXIT_LOGIN_REQUIRED });
+  const log = readFileSync(logFile, "utf8");
+  assert.match(log, /ログイン待ちを開始[\s\S]*スキップ: 別の定期実行スクリプトが動作中[\s\S]*ログイン待ちがタイムアウトしました/);
+  assert.match(log, /注意: ログインまたは追加確認が完了しませんでした \(終了コード: 15\)/);
+  assert.doesNotMatch(log, /ERROR:/);
+  assert.equal(existsSync(lockDir), false);
 });
 
 test("scripts/scheduled-run.sh: 実スクリプトをスタブ npm で実行し、空 inbox での権限エラー (17) 終了を検証する", () => {
