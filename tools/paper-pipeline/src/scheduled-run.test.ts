@@ -19,8 +19,9 @@ import {
   shouldFillInbox,
 } from "./scheduled-run.ts";
 import { EXIT_QUOTA, EXIT_QUOTA_UNAVAILABLE, type NotebookQuotaConfig } from "./notebook-quota.ts";
-import { humanPauseMode, NeedVisibleChromeError } from "./human.ts";
+import { humanPauseMode, LoginWaitTimeoutError, NeedVisibleChromeError } from "./human.ts";
 import { revealForLogin, runCatchingLogin } from "./cli.ts";
+import { SciSpaceFolderLoginError } from "./steps/scispace.ts";
 import type { AppConfig } from "./config.ts";
 import type { BrowserSession } from "./browser.ts";
 
@@ -469,6 +470,47 @@ test("runCatchingLogin: 遷移エラー後も Chrome でログインを待ち、
   assert.deepEqual(events, ["headed", "notice", `goto:${loginUrl}`, "wait", "headless", `resume:${resumeUrl}`, "retry"]);
   assert.equal(result.session, after);
   assert.equal(result.value, "success_after_login");
+});
+
+test("SciSpace では Files 表を確認するまでヘッドレスに戻らず、再び開けなければ実行を止める", async () => {
+  const before = { page: {} } as BrowserSession;
+  const visible = {
+    page: { url: () => folderUrl },
+    context: { newPage: async () => ({ setContent: async () => {}, bringToFront: async () => {} }) },
+  } as unknown as BrowserSession;
+  const after = { page: {} } as BrowserSession;
+  const folderUrl = "https://scispace.com/folder/notebooks-enu289ww";
+  const blocked = new SciSpaceFolderLoginError(folderUrl, "auth_required");
+  let confirmFiles!: () => void;
+  const filesReady = new Promise<void>((resolve) => { confirmFiles = resolve; });
+  let startedWaiting!: () => void;
+  const waiting = new Promise<void>((resolve) => { startedWaiting = resolve; });
+  const events: string[] = [];
+  const run = runCatchingLogin(before, { headed: false } as AppConfig, async (page) => {
+    events.push(page === before.page ? "initial" : "retry");
+    throw blocked;
+  }, {
+    reveal: (session, cfg, err) => revealForLogin(session, cfg, err, {
+      relaunch: async (_, nextCfg) => {
+        events.push(nextCfg.headed ? "headed" : "headless");
+        return nextCfg.headed ? visible : after;
+      },
+      waitUntilUnblocked: async () => assert.fail("汎用のログイン待ちが使われた"),
+      waitForSciSpaceFolder: async (page, url, opts) => {
+        assert.equal(page, visible.page);
+        assert.equal(url, folderUrl);
+        assert.equal(opts?.headed, true);
+        startedWaiting();
+        await filesReady;
+      },
+    }),
+  });
+  const stopped = assert.rejects(run, LoginWaitTimeoutError);
+  await waiting;
+  assert.deepEqual(events, ["initial", "headed"]);
+  confirmFiles();
+  await stopped;
+  assert.deepEqual(events, ["initial", "headed", "headless", "retry"]);
 });
 
 test("EXIT_PERMISSION_ERROR: 終了コード 17 の定数値が保持され既存コードと衝突しない", () => {

@@ -18,7 +18,7 @@ import {
   EXIT_WAITING_TIMEOUT,
 } from "./orchestrate.ts";
 import type { SchedJob } from "./schedule.ts";
-import { emptyState, saveState, STUDIO_STAGES, type PaperState } from "./state.ts";
+import { emptyState, loadState, saveState, STUDIO_STAGES, type PaperState } from "./state.ts";
 import { EXIT_QUOTA, STUDIO_HARVEST_ONLY_ARG, type NotebookQuotaPause } from "./notebook-quota.ts";
 import { EXIT_LOGIN_REQUIRED } from "./human.ts";
 
@@ -86,6 +86,38 @@ test("Studio 上限の通知後は収集だけ続け、次の回では生成を�
     },
   }), 0);
   assert.deepEqual(resumed, ["a.pdf", "b.pdf", "c.pdf"]);
+});
+
+test("ログインまたは追加確認が必要な場合は論文を打ち切らず、残りの処理を開始しない", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pp-login-stop-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const inboxDir = join(dir, "inbox");
+  const workDir = join(dir, "work");
+  mkdirSync(inboxDir);
+  for (const stem of ["a", "b"]) {
+    writeFileSync(join(inboxDir, `${stem}.pdf`), "%PDF-1.4 dummy");
+  }
+  const attempted: string[] = [];
+  const code = await orchestrate({
+    inboxDir, workDir, holdDir: join(dir, "hold"), duplicatesDir: join(dir, "duplicates"),
+    onlyFilename: "", headed: false, studioGenerate: [...STUDIO_STAGES], studioSkip: [],
+    studioGenerateExplicit: false, newestFirst: false, exitOnQuota: true, maxWaitingMinutes: 0,
+    noRevealLogin: true, fromStage: null, stopOnError: false, ignoreNotebookQuota: true,
+    notebookQuotaUrls: [], notebookQuotaFiles: [], notebookShortStopPercent: 85,
+    notebookWeeklyStopPercent: 100,
+  }, {}, {
+    sleep: async () => {},
+    runWorker: async (args) => {
+      attempted.push(args[args.indexOf("--only") + 1]);
+      assert.equal(attempted.length, 1);
+      return EXIT_LOGIN_REQUIRED;
+    },
+  });
+  assert.equal(code, EXIT_LOGIN_REQUIRED);
+  const [filename] = attempted;
+  const paperDir = join(workDir, filename.replace(/\.pdf$/, ""));
+  const state = loadState(paperDir, emptyState({ filename, inboxPdfPath: join(inboxDir, filename), paperDir }));
+  assert.equal(state.giveUp, undefined);
 });
 
 test("resolveWorkerSpawn: 事前変換済み JS (dist) で動くときは tsx を使わず node dist/cli.js を起動する", () => {

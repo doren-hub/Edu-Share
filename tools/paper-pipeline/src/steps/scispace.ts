@@ -41,6 +41,7 @@ import {
   pickSciSpaceRecordUrl,
 } from "../scispace-record-url.ts";
 import {
+  classifySciSpaceAccess,
   classifySciSpaceWaitState,
   filenameWithoutWhitespace,
   filesListNeedsLoadMore,
@@ -52,10 +53,12 @@ import {
   pageShowsPdfFilename,
   SCISPACE_HEADED_FOLDER_TIMEOUT_MS,
   SCISPACE_HEADLESS_FOLDER_TIMEOUT_MS,
+  SCISPACE_WAIT_STATE_LABELS,
 } from "../scispace-files-view.ts";
+import { readSciSpaceHomeLogin, saveSciSpaceAccessEvidence, watchSciSpaceApis } from "../scispace-access.ts";
 import { firstLine, log, warn } from "../log.ts";
 import { isAuthorGroundedInPdfFirstPage, splitAuthors } from "../edushare-form.ts";
-import { isInteractiveUi, looksLikeBotChallenge, NeedVisibleChromeError, pauseIfBlocked } from "../human.ts";
+import { isInteractiveUi, LoginWaitTimeoutError, looksLikeBotChallenge, NeedVisibleChromeError } from "../human.ts";
 import { isCompleted, markCompleted, saveState, type PaperState } from "../state.ts";
 import { saveFailureShot, uploadViaChooserOrInput } from "../ui.ts";
 
@@ -148,7 +151,8 @@ function folderPath(folderUrl: string): string {
 
 function isOnSpecifiedFolder(page: Page, folderUrl: string): boolean {
   try {
-    return new URL(page.url()).pathname.replace(/\/+$/, "") === folderPath(folderUrl);
+    const current = new URL(page.url());
+    return current.origin === new URL(folderUrl).origin && folderPath(current.href) === folderPath(folderUrl);
   } catch {
     return page.url().includes(folderPath(folderUrl));
   }
@@ -261,120 +265,183 @@ export async function restoreFolderFilesTable(page: Page, folderUrl: string): Pr
   }
 }
 
-export async function waitUntilSpecifiedFolderReady(page: Page, folderUrl: string): Promise<void> {
-  log(`SciSpace 指定フォルダを開きます: ${folderUrl}`);
-  await assertPageAlive(page);
-  if (isAuthUrl(page)) {
-    log("SciSpace: ログイン画面のため遷移しません");
-  } else if (!(await needsSciSpaceLogin(page)) && !isOnSpecifiedFolder(page, folderUrl)) {
-    await gotoSpecifiedFolder(page, folderUrl);
+export class SciSpaceFolderLoginError extends NeedVisibleChromeError {
+  constructor(folderUrl: string, reason: string) {
+    super("SciSpace", folderUrl, reason);
   }
-  const isHeadless = !isInteractiveUi();
-  const timeoutMs = isHeadless ? SCISPACE_HEADLESS_FOLDER_TIMEOUT_MS : SCISPACE_HEADED_FOLDER_TIMEOUT_MS;
+}
+
+export async function waitUntilSpecifiedFolderReady(
+  page: Page,
+  folderUrl: string,
+  { headed = isInteractiveUi(), diagnosticsRoot }: { headed?: boolean; diagnosticsRoot?: string } = {},
+): Promise<void> {
+  log("SciSpace 指定フォルダを開きます");
+  await assertPageAlive(page);
+  const statuses = watchSciSpaceApis(page, folderUrl);
+  const homeUrl = new URL("/", folderUrl).href;
+  const timeoutMs = headed ? SCISPACE_HEADED_FOLDER_TIMEOUT_MS : SCISPACE_HEADLESS_FOLDER_TIMEOUT_MS;
   const deadline = Date.now() + timeoutMs;
-  let loggedWait = false;
+  let homePage: Page | undefined;
+  let probedHome = false;
+  let home: Awaited<ReturnType<typeof readSciSpaceHomeLogin>>;
+  let body = "";
+  let access: ReturnType<typeof classifySciSpaceAccess>;
+  let lastAccess = "";
+  let lastNavigation = -Infinity;
   let lastBeat = 0;
   let lastFilesClick = 0;
   let lastClearAt = 0;
-  while (Date.now() < deadline) {
-    if (page.isClosed() || !(await pageAlive(page))) {
-      throw new Error("SciSpace 待ち中にブラウザが閉じられました");
-    }
-    const isReady = await isNotebooksFilesView(page, folderUrl);
-    if (isReady) {
-      log("SciSpace Files 表を確認");
-      return;
-    }
-    const botBlocked = await looksLikeBotChallenge(page);
-    const loginBlocked = isAuthUrl(page) || (await needsSciSpaceLogin(page));
-    const searchVal = await readFilesSearchQuery(page);
-    const noResults = await hasFilesNoResults(page);
-
-    if (botBlocked) {
-      log("SciSpace: ボット判定（Cloudflare等）を検出しました");
-      await pauseIfBlocked(page, "SciSpace");
-    } else if (loginBlocked) {
-      await pauseIfBlocked(page, "SciSpace");
-      if (!loggedWait) {
-        log("SciSpace: ログイン画面を検出しました。このウィンドウでログインしてください");
-        loggedWait = true;
-      }
-    } else if (
-      (noResults || (Boolean(searchVal) && (await pageText(page).then(looksLikeSciSpaceFilesTable)))) &&
-      Date.now() - lastClearAt >= 15_000
-    ) {
-      lastClearAt = Date.now();
-      log("SciSpace: 検索結果0件または検索欄が残っているため検索欄を空にして表を戻します");
-      await clearFilesListSearch(page, folderUrl);
-      lastFilesClick = Date.now();
-    } else if (Date.now() - lastFilesClick >= 15_000) {
-      lastFilesClick = Date.now();
-      await restoreFolderFilesTable(page, folderUrl);
-    }
-    if (Date.now() - lastBeat >= 15_000) {
-      lastBeat = Date.now();
-      const left = Math.max(0, Math.round((deadline - Date.now()) / 1000));
-      const url = (() => {
-        try {
-          return page.url();
-        } catch {
-          return "(url不明)";
-        }
-      })();
-      const title = await page.title().catch(() => "");
-      const hasTable = await page
-        .locator('table:has(tr), [role="grid"]:has([role="row"]), [role="table"]:has([role="row"])')
-        .first()
-        .isVisible({ timeout: 0 })
-        .catch(() => false);
-      const hasFilesTab = await page
-        .getByText(/Files\s*\(\d+\)/)
-        .first()
-        .isVisible({ timeout: 0 })
-        .catch(() => false);
-      const hasUploadBtn = await page
-        .getByRole("button", { name: /Upload PDFs|Upload papers|Upload PDF/i })
-        .first()
-        .isVisible({ timeout: 0 })
-        .catch(() => false);
-
-      const classified = classifySciSpaceWaitState({
-        isReady,
-        isBotChallenge: botBlocked,
-        isLogin: loginBlocked,
-        hasTable,
-        hasUploadBtn,
-        hasFilesTab,
-        hasNoResults: noResults,
-        hasSearchQuery: Boolean(searchVal),
+  const openFolder = async () => {
+    lastNavigation = Date.now();
+    delete statuses.folder;
+    await page.goto(folderUrl, {
+      waitUntil: "domcontentloaded",
+      timeout: Math.min(10_000, Math.max(1, deadline - Date.now())),
+    }).catch(() => warn("SciSpace: フォルダへの遷移に失敗しました。表示を確認します"));
+  };
+  const openHome = async () => {
+    probedHome = true;
+    try {
+      homePage = await page.context().newPage();
+      const homeStatuses = watchSciSpaceApis(homePage, folderUrl);
+      await homePage.goto(homeUrl, {
+        waitUntil: "domcontentloaded",
+        timeout: Math.min(8_000, Math.max(1, deadline - Date.now())),
       });
-
-      log(
-        formatSciSpaceWaitLog({
-          leftSeconds: left,
-          url,
-          title,
-          state: classified.state,
-          elements: {
-            hasTable,
-            hasFilesTab,
-            hasUploadBtn,
-            hasNoResults: noResults,
-            hasSearchQuery: Boolean(searchVal),
-          },
-        }),
-      );
+      await homePage.getByText(/^(?:Login|Sign up for free|My Library)$/i).filter({ visible: true }).first()
+        .waitFor({ timeout: Math.min(3_000, Math.max(1, deadline - Date.now())) }).catch(() => undefined);
+      home = await readSciSpaceHomeLogin(homePage, homeUrl);
+      if (headed && home === "signed_out") await homePage.bringToFront().catch(() => undefined);
+      statuses.session ??= homeStatuses.session;
+    } catch {
+      warn("SciSpace: ホームのログイン状態を確認できませんでした");
     }
-    await sleep(2000);
+  };
+  const describe = () => access
+    ? `${access.state}: ${SCISPACE_WAIT_STATE_LABELS[access.state]}（${access.reason}）`
+    : "SciSpace の指定フォルダで Files 表を確認できませんでした";
+
+  try {
+    if (!(await needsSciSpaceLogin(page)) && !isOnSpecifiedFolder(page, folderUrl)) await openFolder();
+    while (Date.now() < deadline) {
+      if (page.isClosed() || !(await pageAlive(page))) {
+        if (headed && access) break;
+        throw new Error("SciSpace 待ち中にブラウザが閉じられました");
+      }
+      const isReady = await isNotebooksFilesView(page, folderUrl);
+      if (isReady) {
+        log("SciSpace Files 表を確認");
+        return;
+      }
+      body = await pageText(page);
+      const botChallenge = await looksLikeBotChallenge(page);
+      const loginPage = await needsSciSpaceLogin(page);
+      const signals = {
+        body,
+        loginPage,
+        botChallenge,
+        folderStatus: isOnSpecifiedFolder(page, folderUrl) ? statuses.folder : undefined,
+      };
+      access = classifySciSpaceAccess(signals);
+      if (
+        !probedHome && !loginPage && access?.state !== "bot_challenge" &&
+        (access?.state === "auth_required" || deadline - Date.now() <= 12_000)
+      ) {
+        await openHome();
+      }
+      if (homePage && !homePage.isClosed()) {
+        home = await readSciSpaceHomeLogin(homePage, homeUrl) ?? home;
+      }
+      access = classifySciSpaceAccess({ ...signals, home });
+      if (access) {
+        const message = describe();
+        if (lastAccess !== message) {
+          log(`SciSpace: ${message}`);
+          lastAccess = message;
+          if (headed && access.state === "auth_required") {
+            log("SciSpace: Chrome でログインしてください。指定フォルダの Files 表が出るまで待ちます");
+          }
+        }
+        if (!headed || Date.now() >= deadline) break;
+        // ログイン用の別タブには触らず、失敗が確定したフォルダ画面だけを再確認する。
+        if (!loginPage && access.state !== "bot_challenge" && Date.now() - lastNavigation >= 20_000) {
+          await openFolder();
+        }
+        await sleep(Math.max(0, Math.min(2_000, deadline - Date.now())));
+        continue;
+      }
+      const onFolder = isOnSpecifiedFolder(page, folderUrl);
+      const searchVal = onFolder ? await readFilesSearchQuery(page) : "";
+      const noResults = onFolder && await hasFilesNoResults(page);
+
+      if (
+        (noResults || (Boolean(searchVal) && looksLikeSciSpaceFilesTable(body))) &&
+        Date.now() - lastClearAt >= 15_000
+      ) {
+        lastClearAt = Date.now();
+        log("SciSpace: 検索結果0件または検索欄が残っているため検索欄を空にして表を戻します");
+        await clearFilesListSearch(page, folderUrl);
+        lastFilesClick = Date.now();
+      } else if (!onFolder && Date.now() - lastNavigation >= 20_000) {
+        await openFolder();
+      } else if (onFolder && Date.now() - lastFilesClick >= 15_000) {
+        lastFilesClick = Date.now();
+        await restoreFolderFilesTable(page, folderUrl);
+      }
+      if (Date.now() - lastBeat >= 15_000) {
+        lastBeat = Date.now();
+        const left = Math.max(0, Math.round((deadline - Date.now()) / 1000));
+        const hasTable = await page
+          .locator('table:has(tr), [role="grid"]:has([role="row"]), [role="table"]:has([role="row"])')
+          .first()
+          .isVisible({ timeout: 0 })
+          .catch(() => false);
+        const hasFilesTab = await page
+          .getByText(/Files\s*\(\d+\)/)
+          .first()
+          .isVisible({ timeout: 0 })
+          .catch(() => false);
+        const hasUploadBtn = await page
+          .getByRole("button", { name: /Upload PDFs|Upload papers|Upload PDF/i })
+          .first()
+          .isVisible({ timeout: 0 })
+          .catch(() => false);
+
+        const classified = classifySciSpaceWaitState({
+          isReady,
+          hasTable,
+          hasUploadBtn,
+          hasFilesTab,
+          hasNoResults: noResults,
+          hasSearchQuery: Boolean(searchVal),
+        });
+
+        log(
+          formatSciSpaceWaitLog({
+            leftSeconds: left,
+            url: new URL(folderUrl).pathname,
+            title: "",
+            state: classified.state,
+            elements: {
+              hasTable,
+              hasFilesTab,
+              hasUploadBtn,
+              hasNoResults: noResults,
+              hasSearchQuery: Boolean(searchVal),
+            },
+          }),
+        );
+      }
+      await sleep(Math.max(0, Math.min(2_000, deadline - Date.now())));
+    }
+    const reason = describe();
+    await saveSciSpaceAccessEvidence(page, folderUrl, statuses, body, reason, diagnosticsRoot);
+    if (!headed) throw new SciSpaceFolderLoginError(folderUrl, reason);
+    throw new LoginWaitTimeoutError("SciSpace", `指定フォルダを開けず待機時間を超えました（${reason}）`);
+  } finally {
+    await homePage?.close().catch(() => undefined);
   }
-  if (isHeadless) {
-    throw new NeedVisibleChromeError(
-      "SciSpace",
-      folderUrl,
-      `headless で SciSpace の指定フォルダが開かないため画面付きへ切り替えます: ${folderUrl}`,
-    );
-  }
-  throw new Error(`SciSpace の指定フォルダを開けませんでした: ${folderUrl}`);
 }
 
 async function openNotebooksFilesView(page: Page, folderUrl: string): Promise<void> {
@@ -1400,6 +1467,7 @@ export async function captureSciSpaceCardMeta(
       `SciSpace TL;DR: ${descriptionUsable(state.tldr) || tldrUsable(state.tldr) ? "あり" : "なし"}`,    );
     log(`SciSpace 個別ページ: ${state.scispaceUrl}`);
   } catch (e) {
+    if (e instanceof SciSpaceFolderLoginError || e instanceof LoginWaitTimeoutError) throw e;
     await saveFailureShot(page, paperDir, "scispace-meta");
     throw e;
   }
@@ -1903,6 +1971,7 @@ export async function captureSciSpaceRecordUrl(
     log(`SciSpace 個別ページ: ${url}`);
     return url;
   } catch (e) {
+    if (e instanceof SciSpaceFolderLoginError || e instanceof LoginWaitTimeoutError) throw e;
     await saveFailureShot(page, paperDir, "scispace-record");
     throw e;
   }
@@ -1973,6 +2042,7 @@ export async function runSciSpaceUpload(
     }
     markCompleted(state, "sci-upload");
   } catch (e) {
+    if (e instanceof SciSpaceFolderLoginError || e instanceof LoginWaitTimeoutError) throw e;
     await saveFailureShot(page, paperDir, "scispace-upload");
     throw e;
   }

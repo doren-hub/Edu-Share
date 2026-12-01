@@ -17,8 +17,8 @@ export const EXIT_LOGIN_REQUIRED = 15;
 export const LOGIN_WAIT_MINUTES = 15;
 
 export class LoginWaitTimeoutError extends Error {
-  constructor(context: string) {
-    super(`${context}: ログイン待ちがタイムアウトしました`);
+  constructor(context: string, detail = "ログイン待ちがタイムアウトしました") {
+    super(`${context}: ${detail}`);
     this.name = "LoginWaitTimeoutError";
   }
 }
