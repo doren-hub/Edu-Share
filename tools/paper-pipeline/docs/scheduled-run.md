@@ -11,7 +11,7 @@ macOS の launchd を使って `paper-pipeline` を定期実行（例: 1 時間�
 1. **二重起動の防止（ロック取得と原子的一掃）**
    - ロックディレクトリ（既定 `/tmp/paper-pipeline-scheduled-run.lock`）をアトミックに取得します。
    - すでに別のスクリプトが動いている場合は何もせず終了します。古いプロセスがクラッシュ等で残した stale lock は `mv` による原子的退避を経て安全に回収されます。
-   - SIGTERM / SIGINT を受信した場合はトラップにより即座にロックを解除して終了コード 143 / 130 で終了します。
+   - SIGTERM / SIGINT で終了するときは、中断を記録してからロックを解除し、終了コード 143 / 130 を返します。
 2. **定期実行の判定（`npm run scheduled-decide`）**
    - **プロセス確認**: パイプラインの Node プロセス（`orchestrate`, `cli`, `fill-inbox-cli`）または専用プロファイル（`.chrome-profile` / `CHROME_USER_DATA_DIR`）の Chrome が実行中かを調べ、動いていればスキップ（終了コード 10）。専用プロファイルは同時に 1 つしか開けません。
    - **利用枠確認**: `src/notebook-quota.ts` により taskdesk または利用量ボードの利用量データを確認します。短期枠がしきい値（既定 85% 超、`NOTEBOOK_SHORT_STOP_PERCENT`）または週枠の上限（既定 100%、`NOTEBOOK_WEEKLY_STOP_PERCENT`）に達している場合は一時停止スキップ（終了コード 11: `EXIT_QUOTA`）。利用量データが読めない場合も安全側に倒してスキップ（終了コード 12: `EXIT_QUOTA_UNAVAILABLE`）。
@@ -24,6 +24,45 @@ macOS の launchd を使って `paper-pipeline` を定期実行（例: 1 時間�
    - 枠が尽きるか進められる作業がなくなると、`--exit-on-quota` によりリセットを待たずにきりのいいところで終了し、次回の定期実行に備えます。
    - 進められる作業がなく生成待ちだけが一定時間（既定 60 分、`--max-waiting-minutes` または環境変数 `PAPER_MAX_WAITING_MINUTES` で変更可）続いた場合も、きりのいいところで終了コード 16（`EXIT_WAITING_TIMEOUT`）で終了し、次回の定期実行で続きから進みます。
    - ログインや追加確認が必要になった場合は、案内タブ付きの Chrome を開いて最大 15 分待ちます。完了するとヘッドレスに戻って処理を続けます。
+
+
+### 状態ファイルと通知
+
+定期実行はロックを取得した回の終了時に `~/.local/share/paper-pipeline/status.json` を原子的に置き換えます。同じロックを使用中の回がある場合、後から来た回は公開状態を更新せずに終了します。ログイン待ちの場合は対象サービスを表示し、期限切れでも論文の失敗や打ち切りには数えません。
+
+| フィールド | 値 |
+| --- | --- |
+| `schema_version` | `1` |
+| `generated_at` | JSON を更新した時刻。時刻はすべて UTC の ISO 8601 |
+| `last_run_started_at`, `last_run_finished_at` | 直近の定期実行の開始と終了。未実行なら `null` |
+| `result` | `ok`（論文完了あり）、`idle`（完了なし）、`skipped`（実行見送り）、`stopped`（停止または要確認） |
+| `reason` | 下記の機械判定用コード |
+| `service` | ログインが必要な対象。`SciSpace`、`NotebookLM`、`EduShare`、`Google`、対象不明または対象外なら `null` |
+| `message`, `next_action` | 日本語の状態と対応方法。対応がなければ `next_action` は `null` |
+| `completed`, `failed`, `gave_up` | その回の完了、打ち切り以外の失敗、新規打ち切りの件数 |
+| `consecutive_no_progress` | 適格な入力があり完了 0 件だったパイプライン実行の連続回数。生成待ち終了も含み、スキップやサービス停止は加算しません。完了または適格な入力がない回でリセットします |
+| `inbox_count` | その回で確認した処理対象の件数。パイプライン開始前に終了した場合は事前判定で確認できた PDF 件数 |
+| `since`, `incident_id` | 停止を検知した時刻と UUID。`ok` に戻るまで同じ値を持ち、停止履歴がなければ `null` |
+| `log_path` | 定期実行ログのローカルパス。ホームは `~` に短縮 |
+
+`reason` の値は次のとおりです。
+
+- `completed`、`inbox_empty`、`pending`、`dry_run`、`already_running`、`awaiting_first_run`
+- `login_required`、`scispace_folder_unavailable`、`edushare_unreachable`、`quota`、`no_progress`、`crashed`、`interrupted`、`not_running`
+- `quota_unavailable`、`inbox_error`、`process_check_error`、`fill_permission`
+
+macOS では停止時と `ok` に回復した時に、停止 1 件につきそれぞれ 1 回通知します。通知の送信手段が使えない場合は定期実行ログに残します。状態ファイルには論文やフォルダの URL、認証情報、サービス上のアカウント名を含めません。
+
+状態と通知は launchd の `EnvironmentVariables` または cron の環境で設定できます。
+
+| 環境変数 | 既定 |
+| --- | --- |
+| `PAPER_PIPELINE_STATUS_PATH` | `~/.local/share/paper-pipeline/status.json` |
+| `PAPER_PIPELINE_STATUS_MAX_AGE_SECONDS` | `7200`（2 時間） |
+| `PAPER_PIPELINE_NO_PROGRESS_RUNS` | `3` |
+| `PAPER_PIPELINE_NOTIFICATIONS` | 通知を有効にする。`off` の場合はログのみ |
+
+状態の更新が途絶えたことを検知するには、同じスクリプトを `--watchdog` 付きで呼ぶ別の定期ジョブを登録します。launchd の例は [監視用 plist](../launchd/com.edushare.paper-pipeline.watchdog.plist.example) を参照してください。定期実行と監視で同じ状態ファイル、ロック、ログのパスを指定してください。`--watchdog` は Chrome を起動せず、最後の終了から上限時間を超えた場合に `not_running` を記録します。初回だけ、最初の監視時刻から猶予を計ります。
 
 ---
 

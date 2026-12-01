@@ -20,7 +20,7 @@ import {
   type InboxPdf,
 } from "./inbox.ts";
 import { error as logError, firstLine, log, warn } from "./log.ts";
-import { LoginWaitTimeoutError, NeedVisibleChromeError } from "./human.ts";
+import { isServiceStopError } from "./human.ts";
 import { matchesExistingPaper, titleUsableForExistingMatch, type ExistingPaper } from "./match.ts";
 import { isSciSpaceRecordUrl } from "./scispace-record-url.ts";
 import {
@@ -188,7 +188,7 @@ export async function repairSciSpaceRecordLinks(
       await saveSciSpaceUrlOnEduShare(page, state);
       updated.push(state.filename);
     } catch (e) {
-      if (e instanceof NeedVisibleChromeError || e instanceof LoginWaitTimeoutError) throw e;
+      if (isServiceStopError(e)) throw e;
       const msg = firstLine(e);
       state.lastError = msg;
       saveState(state);
@@ -321,7 +321,7 @@ export async function repairSciSpaceCardMeta(
       saveState(state);
       updated.push(state.filename);
     } catch (e) {
-      if (e instanceof NeedVisibleChromeError || e instanceof LoginWaitTimeoutError) throw e;
+      if (isServiceStopError(e)) throw e;
       const msg = firstLine(e);
       state.lastError = msg;
       saveState(state);
@@ -438,7 +438,7 @@ export async function repairPaperDescriptions(
       saveState(state);
       updated.push(state.filename);
     } catch (e) {
-      if (e instanceof NeedVisibleChromeError || e instanceof LoginWaitTimeoutError) throw e;
+      if (isServiceStopError(e)) throw e;
       const msg = firstLine(e);
       state.lastError = msg;
       saveState(state);
@@ -770,7 +770,7 @@ export async function processOnePaper(
     log(`完了: ${item.filename} → ${item.paperDir}`);
     return "done";
   } catch (e) {
-    if (e instanceof NeedVisibleChromeError || e instanceof LoginWaitTimeoutError) throw e;
+    if (isServiceStopError(e)) throw e;
     if (e instanceof GenerationWaitingError) {
       recordGenerationWaiting(state, e.stage);
       log(`${item.filename}: 生成待ち（${e.stage}）。Chrome を明け渡します`);

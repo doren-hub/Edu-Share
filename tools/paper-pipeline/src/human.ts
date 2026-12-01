@@ -1,5 +1,6 @@
 import { createInterface } from "node:readline";
 import type { Page } from "playwright";
+import { ServiceUnavailableError, type LoginService } from "./run-report.ts";
 import { log } from "./log.ts";
 
 /** 画面付き Chrome のときだけ人の操作（Enter）を待つ。launchBrowser が更新する。 */
@@ -16,8 +17,15 @@ export function isInteractiveUi(): boolean {
 export const EXIT_LOGIN_REQUIRED = 15;
 export const LOGIN_WAIT_MINUTES = 15;
 
+export function loginService(context: string, url = ""): LoginService | null {
+  if (context === "Edu Share") return "EduShare";
+  if (/^https?:\/\/(?:accounts|signin)\.google\.com(?:[/:?#]|$)/i.test(url)) return "Google";
+  if (context === "SciSpace" || context === "NotebookLM" || context === "Google") return context;
+  return null;
+}
+
 export class LoginWaitTimeoutError extends Error {
-  constructor(context: string, detail = "ログイン待ちがタイムアウトしました") {
+  constructor(context: string, detail = "ログイン待ちがタイムアウトしました", readonly service = loginService(context)) {
     super(`${context}: ${detail}`);
     this.name = "LoginWaitTimeoutError";
   }
@@ -35,6 +43,10 @@ export class NeedVisibleChromeError extends Error {
     this.url = url;
     this.reason = reason;
   }
+}
+
+export function isServiceStopError(error: unknown): boolean {
+  return error instanceof NeedVisibleChromeError || error instanceof LoginWaitTimeoutError || error instanceof ServiceUnavailableError;
 }
 
 export type HumanPauseMode = "enter" | "poll" | "promote";
@@ -77,7 +89,7 @@ export function pageLooksLikeGoogleLogin(url: string, body: string): boolean {
 
 export function pageLooksLikeLoginWall(url: string, body: string): boolean {
   if (pageLooksLikeGoogleLogin(url, body)) return true;
-  if (/\/auth\/login(?:\/|\?|$)/i.test(url)) return true;
+  if (/\/auth\/(?:login|signup)(?:[/?#]|$)/i.test(url)) return true;
   if (/ログインが必要/.test(body)) return true;
   if (/scispace\.com/i.test(url) && /log in to|sign in to|ログインして|ログインが必要/i.test(body)) return true;
   return false;
@@ -137,7 +149,9 @@ export async function waitUntilUnblocked(page: Page, context: string): Promise<v
   const limit = LOGIN_WAIT_MINUTES * 60_000;
   let lastBeat = 0;
   while (Date.now() - start < limit) {
-    if (page.isClosed()) throw new Error(`${context}: 待ち中にブラウザが閉じられました`);
+    if (page.isClosed()) {
+      throw new LoginWaitTimeoutError(context, "待ち中にブラウザが閉じられました", loginService(context, page.url()));
+    }
     const blocked =
       !/^https?:\/\//i.test(page.url()) ||
       (await looksLikeGoogleLogin(page)) ||
@@ -153,7 +167,7 @@ export async function waitUntilUnblocked(page: Page, context: string): Promise<v
     }
     await sleep(Math.min(2000, remaining));
   }
-  throw new LoginWaitTimeoutError(context);
+  throw new LoginWaitTimeoutError(context, undefined, loginService(context, page.url()));
 }
 
 export async function pauseIfBlocked(page: Page, context: string): Promise<void> {

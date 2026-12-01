@@ -3,10 +3,12 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { LOGIN_WAIT_MINUTES, LoginWaitTimeoutError, NeedVisibleChromeError, setInteractiveUi } from "../human.ts";
+import { ServiceUnavailableError } from "../run-report.ts";
 import type { Page } from "playwright";
 import { notebookLmCsvStatusLine } from "../edushare-form.ts";
 import { emptyState, markEduUploaded } from "../state.ts";
-import { ensureIndustry, ensurePaperAuthor, importNotebookLmCsv, notebookLmCsvCardText, usableEduShareTitle, verifyEduSharePaper } from "./edushare.ts";
+import { ensureIndustry, ensurePaperAuthor, importNotebookLmCsv, notebookLmCsvCardText, runEduShareUpload, usableEduShareTitle, verifyEduSharePaper, waitUntilUploadForm } from "./edushare.ts";
 
 // 見出し → 説明 p → 状態 p → input。両欄の親には rounded クラスがある想定。
 function titleNode(status: string): Element {
@@ -663,3 +665,46 @@ test("Issue #341: ensurePaperAuthor: フォーム初期値が無関係な組織�
   }
 });
 
+
+
+const uploadAuth = { baseUrl: "https://edushare.example.test", email: "", password: "" };
+
+test("アップロード画面の遅いログイン表示でもヘッドレスでは待たずに画面表示を要求する", async (t) => {
+  setInteractiveUi(false);
+  t.after(() => setInteractiveUi(true));
+  let waits = 0;
+  const page = {
+    url: () => `${uploadAuth.baseUrl}/upload`,
+    locator: () => ({ count: async () => 0, innerText: async () => waits ? "ログインが必要です" : "" }),
+    waitForTimeout: async () => { waits += 1; },
+  } as unknown as Page;
+  await assert.rejects(waitUntilUploadForm(page, uploadAuth), (error) =>
+    error instanceof NeedVisibleChromeError && error.context === "Edu Share");
+  assert.equal(waits, 1);
+});
+
+test("画面付きでのログイン期限切れは EduShare の停止理由になる", async (t) => {
+  setInteractiveUi(true);
+  t.mock.timers.enable({ apis: ["Date"], now: 0 });
+  let foreground = false;
+  const page = {
+    url: () => `${uploadAuth.baseUrl}/auth/login`,
+    bringToFront: async () => { foreground = true; },
+    isClosed: () => {
+      assert.ok(foreground);
+      t.mock.timers.tick(LOGIN_WAIT_MINUTES * 60_000);
+      return false;
+    },
+    locator: () => ({ innerText: async () => "ログインが必要です" }),
+  } as unknown as Page;
+  await assert.rejects(waitUntilUploadForm(page, uploadAuth), (error) =>
+    error instanceof LoginWaitTimeoutError && error.service === "EduShare");
+});
+
+test("Edu Share の HTTP 503 では論文失敗として扱わず実行を止める", async () => {
+  const page = { goto: async () => ({ status: () => 503 }) } as unknown as Page;
+  const state = emptyState({ filename: "paper.pdf", inboxPdfPath: "/inbox/paper.pdf", paperDir: "/work/paper" });
+  await assert.rejects(runEduShareUpload(page, {
+    ...uploadAuth, pdfPath: state.inboxPdfPath, paperDir: state.paperDir, state,
+  }), (error) => error instanceof ServiceUnavailableError && error.reason === "edushare_unreachable");
+});

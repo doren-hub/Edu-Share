@@ -20,6 +20,7 @@ import {
 import type { SchedJob } from "./schedule.ts";
 import { emptyState, loadState, saveState, STUDIO_STAGES, type PaperState } from "./state.ts";
 import { EXIT_QUOTA, STUDIO_HARVEST_ONLY_ARG, type NotebookQuotaPause } from "./notebook-quota.ts";
+import type { RunReport } from "./run-report.ts";
 import { EXIT_LOGIN_REQUIRED } from "./human.ts";
 
 function makeJob(partial: Partial<SchedJob> & Pick<SchedJob, "id">): SchedJob {
@@ -98,6 +99,7 @@ test("ログインまたは追加確認が必要な場合は論文を打ち切�
     writeFileSync(join(inboxDir, `${stem}.pdf`), "%PDF-1.4 dummy");
   }
   const attempted: string[] = [];
+  const report: RunReport = { completed: 0, failed: 0, gave_up: 0, inbox_count: 0 };
   const code = await orchestrate({
     inboxDir, workDir, holdDir: join(dir, "hold"), duplicatesDir: join(dir, "duplicates"),
     onlyFilename: "", headed: false, studioGenerate: [...STUDIO_STAGES], studioSkip: [],
@@ -105,15 +107,20 @@ test("ログインまたは追加確認が必要な場合は論文を打ち切�
     noRevealLogin: true, fromStage: null, stopOnError: false, ignoreNotebookQuota: true,
     notebookQuotaUrls: [], notebookQuotaFiles: [], notebookShortStopPercent: 85,
     notebookWeeklyStopPercent: 100,
-  }, {}, {
+  }, { report }, {
     sleep: async () => {},
-    runWorker: async (args) => {
+    runWorker: async (args, _quota, onStop) => {
+      onStop({ reason: "login_required", service: "EduShare" });
       attempted.push(args[args.indexOf("--only") + 1]);
       assert.equal(attempted.length, 1);
       return EXIT_LOGIN_REQUIRED;
     },
   });
   assert.equal(code, EXIT_LOGIN_REQUIRED);
+  assert.deepEqual(report, {
+    completed: 0, failed: 0, gave_up: 0, inbox_count: 2,
+    stop: { reason: "login_required", service: "EduShare" },
+  });
   const [filename] = attempted;
   const paperDir = join(workDir, filename.replace(/\.pdf$/, ""));
   const state = loadState(paperDir, emptyState({ filename, inboxPdfPath: join(inboxDir, filename), paperDir }));
