@@ -13,9 +13,13 @@ import {
   EXIT_LOGIN_REQUIRED,
   LOGIN_WAIT_MINUTES,
   LoginWaitTimeoutError,
+  loginService,
   NeedVisibleChromeError,
   waitUntilUnblocked,
 } from "./human.ts";
+import {
+  EXIT_EDUSHARE_UNREACHABLE, EXIT_SCISPACE_FOLDER_UNAVAILABLE, ServiceUnavailableError, type ServiceStop,
+} from "./run-report.ts";
 import { isMainModule } from "./orchestrate.ts";
 import { maybeLoginEduShare } from "./steps/edushare.ts";
 import { SciSpaceFolderLoginError, waitUntilSpecifiedFolderReady } from "./steps/scispace.ts";
@@ -100,6 +104,7 @@ export async function revealForLogin(
       });
     }
     if (err.context === "Edu Share") {
+      await session.page.bringToFront();
       await maybeLoginEduShare(session.page, cfg.eduShareBaseUrl, cfg.eduShareEmail, cfg.eduSharePassword);
     }
     await waitForLogin(session.page, err.context);
@@ -150,8 +155,7 @@ export async function runCatchingLogin<T>(
         if (deps.exit) {
           deps.exit(EXIT_LOGIN_REQUIRED);
         }
-        process.exitCode = EXIT_LOGIN_REQUIRED;
-        process.exit(EXIT_LOGIN_REQUIRED);
+        await exitWithServiceStop({ reason: "login_required", service: loginService(e.context, e.url) });
       }
       if (e instanceof SciSpaceFolderLoginError) {
         if (recoveredSciSpace || i === 2) {
@@ -159,6 +163,7 @@ export async function runCatchingLogin<T>(
         }
         recoveredSciSpace = true;
       }
+      if (i === 2) throw new LoginWaitTimeoutError(e.context, undefined, loginService(e.context, e.url));
       const reveal = deps.reveal ?? revealForLogin;
       current = await reveal(current, cfg, e);
     }
@@ -173,10 +178,10 @@ function installInterruptLogs(): void {
     const session = activeSession;
     activeSession = null;
     if (session) {
-      void closeBrowser(session).finally(() => process.exit(1));
+      void closeBrowser(session).finally(() => process.exit(sig === "SIGINT" ? 130 : 143));
       return;
     }
-    process.exit(1);
+    process.exit(sig === "SIGINT" ? 130 : 143);
   };
   for (const sig of ["SIGTERM", "SIGINT"] as const) {
     process.on(sig, () => stop(sig));
@@ -383,11 +388,25 @@ async function main(): Promise<void> {
   process.exit(process.exitCode ?? 0);
 }
 
+async function exitWithServiceStop(stop: ServiceStop): Promise<never> {
+  if (process.send && process.connected) {
+    await new Promise<void>((resolve) => process.send!(stop, () => resolve()));
+  }
+  const code = stop.reason === "login_required" ? EXIT_LOGIN_REQUIRED
+    : stop.reason === "scispace_folder_unavailable" ? EXIT_SCISPACE_FOLDER_UNAVAILABLE
+    : EXIT_EDUSHARE_UNREACHABLE;
+  process.exit(code);
+}
+
 if (isMainModule(import.meta.url)) {
-  main().catch((e) => {
+  main().catch(async (e) => {
     if (e instanceof LoginWaitTimeoutError) {
       logError(e.message);
-      process.exit(EXIT_LOGIN_REQUIRED);
+      await exitWithServiceStop({ reason: "login_required", service: e.service });
+    }
+    if (e instanceof ServiceUnavailableError) {
+      logError(e.message);
+      await exitWithServiceStop({ reason: e.reason, service: null });
     }
     logError(e instanceof Error ? e.stack ?? e.message : String(e));
     process.exit(1);

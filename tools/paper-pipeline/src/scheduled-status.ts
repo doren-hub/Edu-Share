@@ -1,0 +1,182 @@
+import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve, sep } from "node:path";
+import { EXIT_LOGIN_REQUIRED } from "./human.ts";
+import { EXIT_QUOTA, EXIT_QUOTA_UNAVAILABLE } from "./notebook-quota.ts";
+import {
+  EXIT_EDUSHARE_UNREACHABLE, EXIT_SCISPACE_FOLDER_UNAVAILABLE, type LoginService, type RunReport,
+} from "./run-report.ts";
+import { EXIT_ALREADY_RUNNING, EXIT_INBOX_ERROR, EXIT_PERMISSION_ERROR, EXIT_PROCESS_CHECK_ERROR } from "./scheduled-run.ts";
+import { EXIT_WAITING_TIMEOUT } from "./waiting.ts";
+
+const details = {
+  completed: ["論文の処理が完了しました", null],
+  inbox_empty: ["処理できる論文がありません", null],
+  pending: ["今回は完了した論文がありません", null],
+  dry_run: ["実行可否だけを確認しました", null],
+  already_running: ["パイプラインまたは専用 Chrome が実行中です", null],
+  awaiting_first_run: ["最初の定期実行を待っています", null],
+  login_required: ["ログインまたは追加確認が必要です", "Chrome でログインまたは追加確認を完了してください"],
+  scispace_folder_unavailable: ["SciSpace のフォルダを開けません", "指定フォルダが存在し、アクセスできることを確認してください"],
+  edushare_unreachable: ["Edu Share に接続できません", "Edu Share の稼働状況とネットワークを確認してください"],
+  quota: ["NotebookLM の利用枠に達しました", "利用枠のリセット後に実行を確認してください"],
+  quota_unavailable: ["NotebookLM の利用量を確認できません", "利用量ボードの稼働状況を確認してください"],
+  inbox_error: ["inbox を読み込めません", "inbox の設定とアクセス権を確認してください"],
+  process_check_error: ["実行中のプロセスを確認できません", "定期実行のログを確認してください"],
+  fill_permission: ["inbox の補充元を読み込めません", "macOS で補充元へのアクセスを許可してください"],
+  no_progress: ["論文の完了がない回が続いています", "定期実行のログを確認してください"],
+  crashed: ["定期実行中にエラーが発生しました", "定期実行のログを確認してください"],
+  interrupted: ["定期実行が中断されました", "中断の原因を確認し、次回の実行を確認してください"],
+  not_running: ["定期実行の状態が更新されていません", "定期実行のジョブとログを確認してください"],
+} as const;
+
+type Reason = keyof typeof details;
+type Result = "ok" | "idle" | "skipped" | "stopped";
+type Counts = Pick<RunReport, "completed" | "failed" | "gave_up" | "inbox_count">;
+type Outcome = { result: Result; reason: Reason; service?: LoginService | null };
+
+export interface ScheduledStatus extends Counts {
+  schema_version: 1;
+  generated_at: string;
+  last_run_started_at: string | null;
+  last_run_finished_at: string | null;
+  result: Result;
+  reason: Reason;
+  service: LoginService | null;
+  message: string;
+  next_action: string | null;
+  consecutive_no_progress: number;
+  since: string | null;
+  incident_id: string | null;
+  log_path: string;
+}
+
+export interface RunFinish {
+  phase: "decision" | "fill" | "pipeline" | "dry_run";
+  code: number;
+  startedAt: string;
+  finishedAt: string;
+  inboxCount: number;
+  report?: RunReport;
+}
+
+export type StatusNotification = { title: string; body: string };
+
+const stopped = (reason: Reason, service?: LoginService | null): Outcome => ({ result: "stopped", reason, service });
+
+function classifyRun(run: RunFinish, streak: number, threshold: number): Outcome {
+  const { phase, code, report } = run;
+  if ([130, 137, 143].includes(code)) return stopped("interrupted");
+  if (phase === "decision") {
+    if (code === EXIT_ALREADY_RUNNING) return { result: "skipped", reason: "already_running" };
+    if (code === EXIT_QUOTA) return stopped("quota");
+    if (code === EXIT_QUOTA_UNAVAILABLE) return stopped("quota_unavailable");
+    if (code === EXIT_INBOX_ERROR) return stopped("inbox_error");
+    if (code === EXIT_PROCESS_CHECK_ERROR) return stopped("process_check_error");
+  }
+  if (phase === "fill" && code === EXIT_PERMISSION_ERROR) return stopped("fill_permission");
+  if (phase === "dry_run" && code === 0) return { result: "skipped", reason: "dry_run" };
+  if (phase !== "pipeline") return stopped("crashed");
+  if (code === EXIT_LOGIN_REQUIRED) {
+    return stopped("login_required", report?.stop?.reason === "login_required" ? report.stop.service : null);
+  }
+  if (code === EXIT_SCISPACE_FOLDER_UNAVAILABLE) return stopped("scispace_folder_unavailable");
+  if (code === EXIT_EDUSHARE_UNREACHABLE) return stopped("edushare_unreachable");
+  if (code === EXIT_QUOTA) return stopped("quota");
+  if (!report || report.crashed || ![0, 1, EXIT_WAITING_TIMEOUT].includes(code)) return stopped("crashed");
+  if (report.completed > 0) return { result: "ok", reason: "completed" };
+  if (code === 1 && report.failed + report.gave_up === 0) return stopped("crashed");
+  if (streak >= threshold && report.inbox_count > 0) return stopped("no_progress");
+  if (report.inbox_count > 0) return { result: "idle", reason: "pending" };
+  return { result: "idle", reason: "inbox_empty" };
+}
+
+function applyOutcome(
+  base: Omit<ScheduledStatus, "result" | "reason" | "service" | "message" | "next_action" | "incident_id" | "since">,
+  outcome: Outcome,
+  previous?: ScheduledStatus,
+  incidentStart = base.generated_at,
+): { status: ScheduledStatus; notification?: StatusNotification } {
+  const { result, reason, service = null } = outcome;
+  let [message, nextAction]: [string, string | null] = [...details[reason]];
+  if (reason === "login_required" && service) {
+    const displayName = service === "EduShare" ? "Edu Share" : service;
+    message = `${displayName} のログインまたは追加確認が必要です`;
+    nextAction = `${displayName} にログインするか、Chrome で追加確認を完了してください`;
+  }
+  // A pause, an empty inbox, or a skipped run does not establish recovery.
+  let incidentId = result === "ok" ? null : previous?.incident_id ?? null;
+  let since = result === "ok" ? null : previous?.since ?? null;
+  let notification: StatusNotification | undefined;
+  const sameStop = previous?.result === "stopped" && previous.reason === reason && previous.service === service;
+  if (result === "stopped" && (!incidentId || !sameStop)) {
+    incidentId = randomUUID();
+    since = incidentStart;
+    notification = { title: message, body: nextAction ?? "" };
+  } else if (result === "ok" && previous?.incident_id) {
+    notification = { title: "論文パイプラインが回復しました", body: "論文の処理が完了しました" };
+  }
+  return {
+    status: { ...base, result, reason, service, message, next_action: nextAction, incident_id: incidentId, since },
+    notification,
+  };
+}
+
+export function finishRun(run: RunFinish, logPath: string, threshold: number, previous?: ScheduledStatus) {
+  const { phase, code, report } = run;
+  const observed = phase === "pipeline" && report && !report.crashed &&
+    (code === 0 || code === EXIT_WAITING_TIMEOUT || (code === 1 && report.failed + report.gave_up > 0));
+  let streak = previous?.consecutive_no_progress ?? 0;
+  if (report && report.completed > 0) streak = 0;
+  else if (observed) streak = report.inbox_count > 0 ? streak + 1 : 0;
+  return applyOutcome({
+    schema_version: 1,
+    generated_at: run.finishedAt,
+    last_run_started_at: run.startedAt,
+    last_run_finished_at: run.finishedAt,
+    completed: report?.completed ?? 0,
+    failed: report?.failed ?? 0,
+    gave_up: report?.gave_up ?? 0,
+    inbox_count: report?.inbox_count ?? run.inboxCount,
+    consecutive_no_progress: streak,
+    log_path: logPath,
+  }, classifyRun(run, streak, threshold), previous);
+}
+
+export function checkStaleness(now: string, maxAgeMs: number, logPath: string, previous?: ScheduledStatus) {
+  if (!previous) {
+    return applyOutcome({
+      schema_version: 1, generated_at: now, last_run_started_at: null, last_run_finished_at: null,
+      completed: 0, failed: 0, gave_up: 0, inbox_count: 0, consecutive_no_progress: 0, log_path: logPath,
+    }, { result: "skipped", reason: "awaiting_first_run" });
+  }
+  const due = Date.parse(previous.last_run_finished_at ?? previous.generated_at) + maxAgeMs;
+  if (Date.parse(now) <= due || previous.reason === "not_running") return;
+  return applyOutcome(
+    {
+      schema_version: 1, generated_at: now, log_path: logPath,
+      last_run_started_at: previous.last_run_started_at, last_run_finished_at: previous.last_run_finished_at,
+      completed: previous.completed, failed: previous.failed, gave_up: previous.gave_up,
+      inbox_count: previous.inbox_count, consecutive_no_progress: previous.consecutive_no_progress,
+    },
+    stopped("not_running"), previous, new Date(due).toISOString(),
+  );
+}
+
+export function publicLogPath(file: string, home: string): string {
+  const path = resolve(file);
+  return path.startsWith(home + sep) ? `~${path.slice(home.length)}` : path;
+}
+
+export function writeStatusAtomically(path: string, status: ScheduledStatus): void {
+  const dir = dirname(path);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const temporaryDir = mkdtempSync(join(dir, ".paper-pipeline-status-"));
+  try {
+    const temporaryPath = join(temporaryDir, "status.json");
+    writeFileSync(temporaryPath, JSON.stringify(status, null, 2) + "\n", { mode: 0o600 });
+    renameSync(temporaryPath, path);
+  } finally {
+    rmSync(temporaryDir, { recursive: true, force: true });
+  }
+}

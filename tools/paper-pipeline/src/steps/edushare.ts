@@ -1,7 +1,8 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { Locator, Page } from "playwright";
-import { pauseIfBlocked } from "../human.ts";
+import { isInteractiveUi, isServiceStopError, LoginWaitTimeoutError, NeedVisibleChromeError, pageLooksLikeLoginWall, waitUntilUnblocked } from "../human.ts";
+import { ServiceUnavailableError } from "../run-report.ts";
 import { log, warn } from "../log.ts";
 import { isOtherIndustryValue, pickPaperIndustry, titlesLikelySame, type ExistingPaper } from "../match.ts";
 import {
@@ -135,7 +136,7 @@ async function ensureYearPicklist(page: Page, year: string): Promise<boolean> {
 }
 
 async function uploadFormReady(page: Page): Promise<boolean> {
-  if (!/\/upload(?:\?|$)/.test(page.url())) return false;
+  if (!/\/upload(?:[?#]|$)/.test(page.url())) return false;
   const input = page.locator('input[type="file"][accept*="pdf"], input[type="file"]');
   if ((await input.count()) === 0) return false;
   const t = await pageBodyText(page);
@@ -143,8 +144,20 @@ async function uploadFormReady(page: Page): Promise<boolean> {
   return Boolean(await page.getByRole("button", { name: "アップロードして取り込み" }).count());
 }
 
-async function onEduShareLoginPage(page: Page): Promise<boolean> {
-  return /\/auth\/login|\/auth\/signup/.test(page.url());
+function onEduShareLoginPage(page: Page): boolean {
+  return /\/auth\/(?:login|signup)(?:[/?#]|$)/.test(page.url());
+}
+
+async function gotoEduShare(page: Page, url: string): Promise<void> {
+  const response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20_000 }).catch((error: unknown) => {
+    if (error instanceof Error && (error.name === "TimeoutError" || /net::ERR_(?!ABORTED\b)/.test(error.message))) {
+      throw new ServiceUnavailableError("edushare_unreachable", "Edu Share のページに接続できません");
+    }
+    throw error;
+  });
+  if (response && response.status() >= 500) {
+    throw new ServiceUnavailableError("edushare_unreachable", `Edu Share が HTTP ${response.status()} を返しました`);
+  }
 }
 
 export async function maybeLoginEduShare(
@@ -153,7 +166,7 @@ export async function maybeLoginEduShare(
   email: string,
   password: string,
 ): Promise<void> {
-  if (await onEduShareLoginPage(page)) {
+  if (onEduShareLoginPage(page)) {
     if (email && password) {
       await page.locator('input[type="email"]').fill(email);
       await page.locator('input[type="password"]').fill(password);
@@ -171,59 +184,44 @@ export async function maybeLoginEduShare(
     await loginLink.first().click();
     await page.waitForTimeout(800);
   } else {
-    await page.goto(`${baseUrl}/auth/login`, { waitUntil: "domcontentloaded" });
+    await gotoEduShare(page, `${baseUrl}/auth/login`);
   }
 }
 
-async function gotoLoggedIn(page: Page, url: string, cfg: {
-  baseUrl: string;
-  email: string;
-  password: string;
-}): Promise<void> {
-  await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20_000 });
-  await pauseIfBlocked(page, "Edu Share");
+type EduShareAuth = { baseUrl: string; email: string; password: string };
+
+async function handleEduShareLogin(page: Page, cfg: EduShareAuth): Promise<boolean> {
+  if (!pageLooksLikeLoginWall(page.url(), await pageBodyText(page))) return false;
+  if (!isInteractiveUi()) throw new NeedVisibleChromeError("Edu Share", page.url());
+  await page.bringToFront();
   await maybeLoginEduShare(page, cfg.baseUrl, cfg.email, cfg.password);
-  if (await onEduShareLoginPage(page)) return;
-  const want = new URL(url).pathname;
-  let here = "";
-  try {
-    here = new URL(page.url()).pathname;
-  } catch {
-    here = page.url();
-  }
-  if (!here.startsWith(want)) {
-    await page.goto(url, { waitUntil: "domcontentloaded" });
-  }
+  log("Edu Share: このウィンドウでログインしてください");
+  await waitUntilUnblocked(page, "Edu Share");
+  return true;
 }
 
-async function waitUntilUploadForm(page: Page, baseUrl: string): Promise<void> {
-  if (await uploadFormReady(page)) return;
-  if (/ログインが必要/.test(await pageBodyText(page))) {
-    log("Edu Share のログイン画面を開きます。入力中は操作しません");
-    await pauseIfBlocked(page, "Edu Share");
-    await maybeLoginEduShare(page, baseUrl, "", "");
-  }
-  log("Edu Share: ログインが終わるまで画面を触りません");
-  const deadline = Date.now() + 10 * 60_000;
-  let lastBeat = 0;
-  while (Date.now() < deadline) {
+async function gotoLoggedIn(page: Page, url: string, cfg: EduShareAuth): Promise<void> {
+  await gotoEduShare(page, url);
+  if (await handleEduShareLogin(page, cfg)) await gotoEduShare(page, url);
+}
+
+export async function waitUntilUploadForm(page: Page, cfg: EduShareAuth): Promise<void> {
+  const url = `${cfg.baseUrl}/upload`;
+  const deadline = Date.now() + 30_000;
+  while (true) {
     if (await uploadFormReady(page)) return;
-    if (
-      !(await onEduShareLoginPage(page)) &&
-      !/ログインが必要/.test(await pageBodyText(page))
-    ) {
-      if (!/\/upload/.test(page.url())) {
-        await page.goto(`${baseUrl}/upload`, { waitUntil: "domcontentloaded" });
-      }
+    if (await handleEduShareLogin(page, cfg)) {
+      await gotoEduShare(page, url);
       if (await uploadFormReady(page)) return;
+      // Login was completed but this visit still requires authentication.
+      if (pageLooksLikeLoginWall(page.url(), await pageBodyText(page))) {
+        throw new LoginWaitTimeoutError("Edu Share", "ログイン後もアップロード画面に入れません");
+      }
     }
-    if (Date.now() - lastBeat > 30_000) {
-      log("Edu Share: ログイン待ち（画面は触っていません）");
-      lastBeat = Date.now();
-    }
-    await page.waitForTimeout(2000);
+    if (Date.now() >= deadline) break;
+    await page.waitForTimeout(500);
   }
-  throw new Error("Edu Share の PDF アップロード画面に入れません（ログインが必要です）");
+  throw new Error("Edu Share の PDF アップロード画面を確認できません");
 }
 
 export async function collectExistingPapers(
@@ -537,12 +535,8 @@ export async function runEduShareUpload(
   if (isCompleted(state, "edu-upload")) return;
 
   try {
-    await gotoLoggedIn(page, `${baseUrl}/upload`, {
-      baseUrl,
-      email: opts.email,
-      password: opts.password,
-    });
-    await waitUntilUploadForm(page, baseUrl);
+    await gotoEduShare(page, `${baseUrl}/upload`);
+    await waitUntilUploadForm(page, { baseUrl, email: opts.email, password: opts.password });
     log(`Edu Share アップロード画面: ${page.url()}`);
 
     const typeSelect = page.locator("select").filter({ has: page.locator('option[value="paper"]') });
@@ -632,6 +626,7 @@ export async function runEduShareUpload(
     log(`Edu Share 論文ページ: ${state.eduShareTestUrl}`);
     markCompleted(state, "edu-upload");
   } catch (e) {
+    if (isServiceStopError(e)) throw e;
     await saveFailureShot(page, paperDir, "edushare-upload");
     throw e;
   }
@@ -693,7 +688,7 @@ async function saveExternalUrlOnEduShare(
     Boolean(state.eduShareTestId) &&
     page.url().includes(state.eduShareTestId);
   if (!onPaper) {
-    await page.goto(state.eduShareTestUrl, { waitUntil: "domcontentloaded" });
+    await gotoEduShare(page, state.eduShareTestUrl);
   }
   const box = paperSection(page, opts.heading);
   await expandSection(page, opts.heading);
@@ -876,22 +871,15 @@ export async function applySciSpaceMetaToPaperPage(
   let tldrOk = sciSpaceDescriptionUsable(tldr) || descriptionUsable(rawTldr);
 
   try {
-    await page.goto(state.eduShareTestUrl, { waitUntil: "domcontentloaded" });
+    await gotoEduShare(page, state.eduShareTestUrl);
     await page.waitForTimeout(800);
     const deadline = Date.now() + 10 * 60_000;
-    let logged = false;
     while (Date.now() < deadline) {
-      const url = page.url();
-      const body = await pageBodyText(page);
-      const onLogin = /\/auth\/login|accounts\.google/.test(url) || /ログインが必要/.test(body);
-      if (onLogin) {
-        await pauseIfBlocked(page, "Edu Share");
-        if (!logged) {
-          log("Edu Share: ログイン中は画面を触りません");
-          logged = true;
+      if (await handleEduShareLogin(page, { baseUrl: new URL(state.eduShareTestUrl).origin, email: "", password: "" })) {
+        await gotoEduShare(page, state.eduShareTestUrl);
+        if (pageLooksLikeLoginWall(page.url(), await pageBodyText(page))) {
+          throw new LoginWaitTimeoutError("Edu Share", "ログイン後も論文ページに入れません");
         }
-        await page.waitForTimeout(2000);
-        continue;
       }
       if (await page.getByRole("heading", { name: "資料情報" }).isVisible().catch(() => false)) break;
       await page.waitForTimeout(800);
@@ -1039,6 +1027,7 @@ export async function applySciSpaceMetaToPaperPage(
       }
     }
   } catch (e) {
+    if (isServiceStopError(e)) throw e;
     await saveFailureShot(page, paperDir, "edushare-scispace-meta");
     throw e;
   }
@@ -1184,7 +1173,7 @@ export async function attachEduShareSlide(page: Page, state: PaperState): Promis
     Boolean(state.eduShareTestId) &&
     page.url().includes(state.eduShareTestId);
   if (!onPaper) {
-    await page.goto(state.eduShareTestUrl, { waitUntil: "domcontentloaded" });
+    await gotoEduShare(page, state.eduShareTestUrl);
   }
   await expandSection(page, "NotebookLM");
   if (await paperHasRegisteredSlide(page)) {
@@ -1249,7 +1238,7 @@ export async function attachEduShareVideo(page: Page, state: PaperState): Promis
     Boolean(state.eduShareTestId) &&
     page.url().includes(state.eduShareTestId);
   if (!onPaper) {
-    await page.goto(state.eduShareTestUrl, { waitUntil: "domcontentloaded" });
+    await gotoEduShare(page, state.eduShareTestUrl);
   }
   await expandSection(page, "NotebookLM");
   if (await paperHasRegisteredVideo(page)) {
@@ -1327,7 +1316,7 @@ export async function runEduShareMaterials(
   if (!state.eduShareTestUrl) throw new Error("Edu Share の論文 URL がありません");
 
   try {
-    await page.goto(state.eduShareTestUrl, { waitUntil: "domcontentloaded" });
+    await gotoEduShare(page, state.eduShareTestUrl);
     await expandSection(page, "NotebookLM");
 
     if (needQuiz && state.quizCsvPath) {
@@ -1384,6 +1373,7 @@ export async function runEduShareMaterials(
       : [];
     if (remaining.length === 0) markCompleted(state, "edu-materials");
   } catch (e) {
+    if (isServiceStopError(e)) throw e;
     await saveFailureShot(page, paperDir, "edushare-materials");
     throw e;
   }
@@ -1406,7 +1396,7 @@ export async function verifyEduSharePaper(
   if (!state.eduShareTestUrl) throw new Error("Edu Share の論文 URL がありません");
 
   try {
-    await page.goto(state.eduShareTestUrl, { waitUntil: "domcontentloaded" });
+    await gotoEduShare(page, state.eduShareTestUrl);
     await expandSection(page, "NotebookLM");
     const quizStart = page.locator('a[href*="csvPool=quiz"]');
     const ingestStatus = await ingestStatusText(page);
@@ -1475,7 +1465,7 @@ export async function verifyEduSharePaper(
       if (await quizStart.first().isVisible({ timeout: 0 }).catch(() => false)) {
         await quizStart.first().click({ timeout: 8_000 });
         await page.waitForURL(/\/tests\/.+\/take/, { timeout: 20_000 });
-        await page.goto(state.eduShareTestUrl, { waitUntil: "domcontentloaded" });
+        await gotoEduShare(page, state.eduShareTestUrl);
       } else if (quizImported) {
         log("確認: クイズは取り込み済みです。開始リンクは出ていないので飛ばします");
       } else {
@@ -1484,7 +1474,7 @@ export async function verifyEduSharePaper(
         try {
           await page.goto(take, { waitUntil: "domcontentloaded" });
           await page.waitForURL(/\/tests\/.+\/take/, { timeout: 20_000 });
-          await page.goto(state.eduShareTestUrl, { waitUntil: "domcontentloaded" });
+          await gotoEduShare(page, state.eduShareTestUrl);
         } catch (err) {
           if (quizReady) {
             unmarkEduUploaded(state, "nlm-quiz");
@@ -1523,6 +1513,7 @@ export async function verifyEduSharePaper(
     log("確認: PDF/スライド/動画と CSV テスト開始まで到達");
     markCompleted(state, "verify");
   } catch (e) {
+    if (isServiceStopError(e)) throw e;
     await saveFailureShot(page, paperDir, "verify");
     throw e;
   }

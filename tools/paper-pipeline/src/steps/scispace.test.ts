@@ -4,10 +4,11 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page, Response } from "playwright";
-import { applyExtractedCard, fillMissingSciSpaceTitle, waitUntilSpecifiedFolderReady } from "./scispace.ts";
+import { applyExtractedCard, fillMissingSciSpaceTitle, SciSpaceFolderLoginError, waitUntilSpecifiedFolderReady } from "./scispace.ts";
 import { reconcileMetaFromFilesPaste } from "../scispace-card.ts";
 import { LoginWaitTimeoutError } from "../human.ts";
-import { SCISPACE_HEADED_FOLDER_TIMEOUT_MS } from "../scispace-files-view.ts";
+import { ServiceUnavailableError } from "../run-report.ts";
+import { SCISPACE_HEADED_FOLDER_TIMEOUT_MS, SCISPACE_HEADLESS_FOLDER_TIMEOUT_MS } from "../scispace-files-view.ts";
 import { emptyState } from "../state.ts";
 
 const fallbackTitle = "Comparing Sparse Matrix Algorithms for Graph Analysis";
@@ -1105,11 +1106,17 @@ test("画面付き SciSpace の待機期限を過ぎると診断を保存して�
   let url = "about:blank";
   let respond: (response: Response) => void;
   let homeClosed = false;
+  let signedIn = false;
   const homeControls = {
     first: () => homeControls,
     filter: () => homeControls,
     waitFor: async () => {},
     isVisible: async () => true,
+  };
+  const homeLogin = {
+    first: () => homeLogin,
+    filter: () => homeLogin,
+    isVisible: async () => !signedIn,
   };
   const home = {
     on: () => {},
@@ -1118,7 +1125,7 @@ test("画面付き SciSpace の待機期限を過ぎると診断を保存して�
     isClosed: () => false,
     close: async () => { homeClosed = true; },
     bringToFront: async () => {},
-    locator: () => ({ getByText: () => homeControls }),
+    locator: () => ({ getByText: () => homeLogin }),
     getByText: () => homeControls,
   };
   const page = {
@@ -1156,6 +1163,36 @@ test("画面付き SciSpace の待機期限を過ぎると診断を保存して�
     bodyExcerpt: "This folder no longer exists.",
     apiStatus: { folder: 404, session: 200 },
   });
+  signedIn = true;
+  url = "about:blank";
+  await assert.rejects(
+    waitUntilSpecifiedFolderReady(page, folderUrl, { headed: false, diagnosticsRoot: root }),
+    (err) => err instanceof ServiceUnavailableError && err.reason === "scispace_folder_unavailable",
+  );
+});
+
+test("SciSpace の原因不明のヘッドレス時間切れは画面表示の復旧経路へ進む", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "scispace-access-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.mock.timers.enable({ apis: ["Date"], now: 0 });
+  const folderUrl = "https://scispace.com/folder/notebooks-enu289ww";
+  let url = "about:blank";
+  const page = {
+    url: () => url,
+    on: () => {},
+    goto: async () => {
+      url = folderUrl;
+      t.mock.timers.tick(SCISPACE_HEADLESS_FOLDER_TIMEOUT_MS);
+    },
+    isClosed: () => false,
+    evaluate: async () => true,
+    locator: () => ({ first: () => ({ isVisible: async () => false }) }),
+    screenshot: async () => Buffer.from("screenshot"),
+  } as unknown as Page;
+  await assert.rejects(
+    waitUntilSpecifiedFolderReady(page, folderUrl, { headed: false, diagnosticsRoot: root }),
+    (err) => err instanceof SciSpaceFolderLoginError && err.url === folderUrl,
+  );
 });
 
 test("issue 337: isRecordPageConfirmedForPaper はファイル名または題名が出ていることのみを今の論文として確認する", async () => {

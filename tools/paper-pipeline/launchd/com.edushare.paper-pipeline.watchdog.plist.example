@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.edushare.paper-pipeline.watchdog</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <!-- 作業リポジトリの絶対パスに合わせて置き換えてください -->
+        <string>/PATH/TO/edu-share-app/tools/paper-pipeline/scripts/scheduled-run.sh</string>
+        <string>--watchdog</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <!-- 作業リポジトリの絶対パスに合わせて置き換えてください -->
+    <string>/PATH/TO/edu-share-app/tools/paper-pipeline</string>
+
+    <!-- 実行間隔（秒）。既定: 900 秒（15 分ごと） -->
+    <key>StartInterval</key>
+    <integer>900</integer>
+
+    <!-- 登録（load）時に即座に 1 回実行するかどうか -->
+    <key>RunAtLoad</key>
+    <true/>
+
+    <!-- launchd 経由の標準出力・標準エラー出力 -->
+    <key>StandardOutPath</key>
+    <string>/PATH/TO/edu-share-app/tools/paper-pipeline/logs/watchdog.log</string>
+    <key>StandardErrorPath</key>
+    <string>/PATH/TO/edu-share-app/tools/paper-pipeline/logs/watchdog-error.log</string>
+
+    <!-- 定期実行で変更した状態ファイル、ログ、ロックのパスをここにも指定してください -->
+    <key>EnvironmentVariables</key>
+    <dict>
+        <!--
+        <key>PAPER_PIPELINE_STATUS_PATH</key>
+        <string>/PATH/TO/status.json</string>
+        <key>SCHEDULED_LOCK_DIR</key>
+        <string>/PATH/TO/paper-pipeline.lock</string>
+        <key>SCHEDULED_LOG_FILE</key>
+        <string>/PATH/TO/scheduled-run.log</string>
+        -->
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+
+    <key>LimitLoadToSessionType</key>
+    <string>Aqua</string>
+</dict>
+</plist>

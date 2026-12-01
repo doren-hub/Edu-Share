@@ -2,6 +2,8 @@
 
 Edu Share の画面は変えず、NotebookLM・SciSpace・Edu Share をログイン済み Chrome で順に操作します。Google / SciSpace の UI 変更で壊れます。初回は画面付き（headed）でセレクタを合わせてください。
 
+定期実行の状態 JSON と停止通知の設定は [定期実行の手順書](docs/scheduled-run.md#状態ファイルと通知) を参照してください。
+
 ## 準備
 
 ```bash

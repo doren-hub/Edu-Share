@@ -551,6 +551,7 @@ test("scripts/scheduled-run.sh: ログイン待ちの間は次の起動をスキ
   const lockDir = join(tmp, "lock");
   const logFile = join(tmp, "scheduled.log");
 
+  const statusPath = join(tmp, "status.json");
   writeFileSync(mockNpm, `#!/bin/sh
 set -eu
 [ "$SECOND_RUN" != 1 ] || {
@@ -566,6 +567,9 @@ case "$*" in
     echo "ログイン待ちを開始"
     test -f "$SCHEDULED_LOCK_DIR/pid"
     SECOND_RUN=1 /bin/bash "$SCHEDULED_TEST_SCRIPT"
+    /bin/bash "$SCHEDULED_TEST_SCRIPT" --watchdog
+    test ! -e "$PAPER_PIPELINE_STATUS_PATH"
+    printf '%s\n' '{"completed":0,"failed":0,"gave_up":0,"inbox_count":5,"stop":{"reason":"login_required","service":"EduShare","url":"https://example.test/private"}}' > "$PAPER_PIPELINE_RUN_REPORT_PATH"
     echo "ログイン待ちがタイムアウトしました"
     exit 15
     ;;
@@ -581,6 +585,8 @@ esac
       ...process.env,
       PATH: [tmp, "/opt/homebrew/bin", "/usr/local/bin", join(homedir(), ".nvm/current/bin"), process.env.PATH].join(":"),
       SECOND_RUN: "0",
+      PAPER_PIPELINE_STATUS_PATH: statusPath,
+      PAPER_PIPELINE_NOTIFICATIONS: "off",
       SCHEDULED_TEST_SCRIPT: scriptPath,
       SCHEDULED_LOCK_DIR: lockDir,
       SCHEDULED_LOG_FILE: logFile,
@@ -593,6 +599,16 @@ esac
   assert.match(log, /注意: ログインまたは追加確認が完了しませんでした \(終了コード: 15\)/);
   assert.doesNotMatch(log, /ERROR:/);
   assert.equal(existsSync(lockDir), false);
+  const rawStatus = readFileSync(statusPath, "utf8");
+  const status = JSON.parse(rawStatus);
+  assert.equal(status.result, "stopped");
+  assert.equal(status.reason, "login_required");
+  assert.equal(status.service, "EduShare");
+  assert.equal(status.failed, 0);
+  assert.equal(status.inbox_count, 5);
+  assert.match(status.last_run_started_at, /Z$/);
+  assert.match(status.last_run_finished_at, /Z$/);
+  assert.doesNotMatch(rawStatus, /example\.test/);
 });
 
 test("scripts/scheduled-run.sh: 実スクリプトをスタブ npm で実行し、空 inbox での権限エラー (17) 終了を検証する", () => {
@@ -633,7 +649,9 @@ exit 0
       execSync(`bash "${scriptPath}"`, {
         env: {
           ...process.env,
-          PATH: `${mockBin}:${process.env.PATH}`,
+          PATH: [mockBin, "/opt/homebrew/bin", "/usr/local/bin", join(homedir(), ".nvm/current/bin"), process.env.PATH].join(":"),
+          PAPER_PIPELINE_STATUS_PATH: join(tmp, `status-${inboxCount}-${fillExit}.json`),
+          PAPER_PIPELINE_NOTIFICATIONS: "off",
           SCHEDULED_LOCK_DIR: lockDir,
           SCHEDULED_LOG_FILE: logFile,
         },

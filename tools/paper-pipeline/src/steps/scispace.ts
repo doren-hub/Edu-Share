@@ -58,7 +58,8 @@ import {
 import { readSciSpaceHomeLogin, saveSciSpaceAccessEvidence, watchSciSpaceApis } from "../scispace-access.ts";
 import { firstLine, log, warn } from "../log.ts";
 import { isAuthorGroundedInPdfFirstPage, splitAuthors } from "../edushare-form.ts";
-import { isInteractiveUi, LoginWaitTimeoutError, looksLikeBotChallenge, NeedVisibleChromeError } from "../human.ts";
+import { ServiceUnavailableError } from "../run-report.ts";
+import { isInteractiveUi, isServiceStopError, LoginWaitTimeoutError, looksLikeBotChallenge, NeedVisibleChromeError } from "../human.ts";
 import { isCompleted, markCompleted, saveState, type PaperState } from "../state.ts";
 import { saveFailureShot, uploadViaChooserOrInput } from "../ui.ts";
 
@@ -437,6 +438,9 @@ export async function waitUntilSpecifiedFolderReady(
     }
     const reason = describe();
     await saveSciSpaceAccessEvidence(page, folderUrl, statuses, body, reason, diagnosticsRoot);
+    if (access?.state === "folder_unavailable") {
+      throw new ServiceUnavailableError("scispace_folder_unavailable", `SciSpace: 指定フォルダを開けません（${reason}）`);
+    }
     if (!headed) throw new SciSpaceFolderLoginError(folderUrl, reason);
     throw new LoginWaitTimeoutError("SciSpace", `指定フォルダを開けず待機時間を超えました（${reason}）`);
   } finally {
@@ -1467,7 +1471,7 @@ export async function captureSciSpaceCardMeta(
       `SciSpace TL;DR: ${descriptionUsable(state.tldr) || tldrUsable(state.tldr) ? "あり" : "なし"}`,    );
     log(`SciSpace 個別ページ: ${state.scispaceUrl}`);
   } catch (e) {
-    if (e instanceof SciSpaceFolderLoginError || e instanceof LoginWaitTimeoutError) throw e;
+    if (isServiceStopError(e)) throw e;
     await saveFailureShot(page, paperDir, "scispace-meta");
     throw e;
   }
@@ -1971,7 +1975,7 @@ export async function captureSciSpaceRecordUrl(
     log(`SciSpace 個別ページ: ${url}`);
     return url;
   } catch (e) {
-    if (e instanceof SciSpaceFolderLoginError || e instanceof LoginWaitTimeoutError) throw e;
+    if (isServiceStopError(e)) throw e;
     await saveFailureShot(page, paperDir, "scispace-record");
     throw e;
   }
@@ -2042,7 +2046,7 @@ export async function runSciSpaceUpload(
     }
     markCompleted(state, "sci-upload");
   } catch (e) {
-    if (e instanceof SciSpaceFolderLoginError || e instanceof LoginWaitTimeoutError) throw e;
+    if (isServiceStopError(e)) throw e;
     await saveFailureShot(page, paperDir, "scispace-upload");
     throw e;
   }

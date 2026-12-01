@@ -42,6 +42,10 @@ import { isTargetClosedMessage } from "./browser.ts";
 import { formatStudioGenerateArg, formatStudioGenerateJa, missingStudioStages } from "./studio-select.ts";
 
 import { EXIT_LOGIN_REQUIRED } from "./human.ts";
+import {
+  EXIT_EDUSHARE_UNREACHABLE, EXIT_SCISPACE_FOLDER_UNAVAILABLE, parseServiceStop, writeRunReport,
+  type RunReport, type ServiceStop,
+} from "./run-report.ts";
 import { persistGiveUp, prepareGivenUp, emptyGiveUpTrack, holdWaiting, noteDisconnect, noteFailRound, noteWaiting, type GiveUpTrack } from "./give-up.ts";
 
 const MAX_FAIL_RETRIES = 3;
@@ -90,7 +94,7 @@ export function resolveWorkerSpawn(
   };
 }
 
-function runWorker(args: string[], onStudioQuota: () => void): Promise<number> {
+function runWorker(args: string[], onStudioQuota: () => void, onServiceStop: (stop: ServiceStop) => void): Promise<number> {
   const { command, spawnArgs } = resolveWorkerSpawn(args);
   return new Promise((resolve, reject) => {
     const child = spawn(
@@ -100,10 +104,12 @@ function runWorker(args: string[], onStudioQuota: () => void): Promise<number> {
     );
     child.on("message", (message) => {
       if (message === STUDIO_QUOTA_REACHED) onStudioQuota();
+      const stop = parseServiceStop(message);
+      if (stop) onServiceStop(stop);
     });
     child.on("error", reject);
     child.on("close", (code, signal) => {
-      resolve(signal ? 1 : (code ?? 1));
+      resolve(signal === "SIGTERM" ? 143 : signal === "SIGINT" ? 130 : (code ?? 1));
     });
   });
 }
@@ -334,8 +340,16 @@ async function main(): Promise<void> {
 
   const repairMeta = argv.includes("--repair-meta");
   const retryGivenUp = argv.includes("--retry-given-up");
-  const exitCode = await orchestrate(cfg, { repairMeta, retryGivenUp });
-  if (exitCode !== 0) process.exitCode = exitCode;
+  const report: RunReport = { completed: 0, failed: 0, gave_up: 0, inbox_count: 0 };
+  try {
+    const exitCode = await orchestrate(cfg, { repairMeta, retryGivenUp, report });
+    if (exitCode !== 0) process.exitCode = exitCode;
+  } catch (error) {
+    report.crashed = true;
+    throw error;
+  } finally {
+    writeRunReport(report);
+  }
 }
 
 export async function orchestrate(
@@ -344,7 +358,8 @@ export async function orchestrate(
     "studioGenerate" | "studioSkip" | "studioGenerateExplicit" | "newestFirst" |
     "exitOnQuota" | "maxWaitingMinutes" | "noRevealLogin" | "fromStage" | "stopOnError"
   >,
-  { repairMeta = false, retryGivenUp = false } = {},
+  { repairMeta = false, retryGivenUp = false, report = { completed: 0, failed: 0, gave_up: 0, inbox_count: 0 } }:
+    { repairMeta?: boolean; retryGivenUp?: boolean; report?: RunReport } = {},
   deps = { runWorker, sleep },
 ): Promise<number> {
   const rawItems = repairMeta
@@ -381,6 +396,7 @@ export async function orchestrate(
   const addItems = (newItems: InboxPdf[]) => addUnregisteredInboxPdfs(newItems, registeredPaths, (item) => {
     tracks.set(item.filename, { item, retries: 0, fromUsed: false, giveUp: emptyGiveUpTrack() });
     const init = initialStatus(item, skip, cfg.studioGenerate, retryGivenUp);
+    if (init.status === "ready" || init.status === "waiting") report.inbox_count += 1;
     jobs.push({
       id: item.filename,
       mtime: cfg.newestFirst ? -mtimeMs(item.absPath) : mtimeMs(item.absPath),
@@ -407,7 +423,7 @@ export async function orchestrate(
   const failed: string[] = [];
   let exitedOnQuota = false;
   let exitedOnWaitingTimeout = false;
-  let loginRequired = false;
+  let stopCode = 0;
   let waitingSince = 0;
   let studioBlocked = false;
   const onStudioQuota = () => {
@@ -499,14 +515,14 @@ export async function orchestrate(
     const stateBefore = loadPaperState(track.item);
 
     const harvestOnly = studioBlocked;
-    const code = await deps.runWorker(args, onStudioQuota);
+    let workerStop: ServiceStop | undefined;
+    const code = await deps.runWorker(args, onStudioQuota, (stop) => { workerStop = stop; });
     await deps.sleep(CHROME_UNLOCK_MS);
 
-    if (code === EXIT_LOGIN_REQUIRED) {
-      loginRequired = true;
-      logError(
-        `オーケストレータ: ${track.item.filename} のログインまたは追加確認が完了しなかったため終了します（終了コード: ${code}）`,
-      );
+    if (code === EXIT_LOGIN_REQUIRED || code === EXIT_SCISPACE_FOLDER_UNAVAILABLE || code === EXIT_EDUSHARE_UNREACHABLE || code === 130 || code === 143) {
+      report.stop = workerStop;
+      stopCode = code;
+      logError(`オーケストレータ: サービスの停止または中断のため終了します（終了コード: ${code}）`);
       break;
     }
 
@@ -516,6 +532,7 @@ export async function orchestrate(
     if (stateAfter.giveUp) {
       job.status = "failed";
       failed.push(track.item.filename);
+      if (!stateBefore.giveUp) report.gave_up += 1;
       warn(`オーケストレータ: ${track.item.filename} は打ち切り済みです。他の論文を続けます`);
       continue;
     }
@@ -551,6 +568,7 @@ export async function orchestrate(
       if (generationBlocked || cooldownUntil > Date.now()) {
         holdWaiting(track.giveUp, Date.now());
       } else if (noteWaiting(track.giveUp, stage, Date.now())) {
+        report.gave_up += 1;
         persistGiveUp(loadPaperState(track.item), `${stage} 待ちが長時間続きました`);
         job.status = "failed";
         failed.push(track.item.filename);
@@ -575,6 +593,7 @@ export async function orchestrate(
       if (hasDoneMarker(track.item.paperDir)) {
         job.status = "done";
         processed.push(track.item.filename);
+        report.completed += 1;
       } else {
         job.status = "skipped";
         skipped.push(track.item.filename);
@@ -586,6 +605,7 @@ export async function orchestrate(
     const disconnected = isTargetClosedMessage(loadPaperState(track.item).lastError);
     if (disconnected) {
       if (noteDisconnect(track.giveUp)) {
+        report.gave_up += 1;
         persistGiveUp(loadPaperState(track.item), "ブラウザ切断が上限に達しました");
         job.status = "failed";
         failed.push(track.item.filename);
@@ -606,12 +626,14 @@ export async function orchestrate(
         : `オーケストレータ: ${track.item.filename} が失敗（${track.retries}/${MAX_FAIL_RETRIES}）。他の論文を先に回します`,
     );
     if (cfg.stopOnError) {
+      report.failed += 1;
       job.status = "failed";
       failed.push(track.item.filename);
       break;
     }
     if (track.retries >= MAX_FAIL_RETRIES) {
       if (noteFailRound(track.giveUp)) {
+        report.gave_up += 1;
         persistGiveUp(loadPaperState(track.item), "失敗回数が上限に達しました");
         job.status = "failed";
         failed.push(track.item.filename);
@@ -640,18 +662,17 @@ export async function orchestrate(
         ? " / 利用量終了"
         : exitedOnWaitingTimeout
           ? " / 生成待ち終了"
-          : loginRequired
-            ? " / ログイン必要"
+          : stopCode
+            ? " / サービス停止または中断"
             : ""
     }`,
   );
-  const exitCode = decideOrchestratorExitCode({
-    loginRequired,
+  const exitCode = stopCode || decideOrchestratorExitCode({
     exitedOnQuota,
     exitedOnWaitingTimeout,
     failedCount: failed.length,
   });
-  if (!loginRequired && !exitedOnQuota && !exitedOnWaitingTimeout && failed.length) {
+  if (!stopCode && !exitedOnQuota && !exitedOnWaitingTimeout && failed.length) {
     logError(`失敗: ${failed.join(", ")}`);
   }
   return exitCode;
