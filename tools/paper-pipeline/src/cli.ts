@@ -86,10 +86,12 @@ export async function revealForLogin(
   `);
   await notice.bringToFront();
   if (err.url) {
-    await session.page.goto(err.url, { waitUntil: "domcontentloaded", timeout: 30_000 });
+    await session.page.goto(err.url, { waitUntil: "domcontentloaded", timeout: 30_000 }).catch(() => {
+      warn(`${err.context}: ログイン先の読み込みに失敗しました。画面での確認を待ちます`);
+    });
   }
   if (err.context === "Edu Share") {
-    await maybeLoginEduShare(session.page, cfg.eduShareBaseUrl, "", "");
+    await maybeLoginEduShare(session.page, cfg.eduShareBaseUrl, cfg.eduShareEmail, cfg.eduSharePassword);
   }
   await waitForLogin(session.page, err.context);
   if (cfg.headed) {

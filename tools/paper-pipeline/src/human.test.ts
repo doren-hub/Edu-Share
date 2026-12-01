@@ -73,6 +73,18 @@ test("waitUntilUnblocked: ログインが期限内に終わらなければタイ
   });
 });
 
+test("waitUntilUnblocked: 遷移に失敗した空のタブをログイン完了と扱わない", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 0 });
+  const page = {
+    isClosed: () => false,
+    url: () => {
+      t.mock.timers.tick(LOGIN_WAIT_MINUTES * 60_000);
+      return "about:blank";
+    },
+  } as unknown as Page;
+  await assert.rejects(waitUntilUnblocked(page, "NotebookLM"), LoginWaitTimeoutError);
+});
+
 test("pageLooksLikeBotChallenge: Cloudflare や Turnstile、キャプチャを判定する", () => {
   assert.equal(
     pageLooksLikeBotChallenge("https://scispace.com/folder/x", "Just a moment...", "Checking your browser before accessing scispace.com"),

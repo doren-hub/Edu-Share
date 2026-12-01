@@ -51,6 +51,31 @@ test("parseArgv: --no-reveal-login", () => {
   assert.equal(parseArgv(["--no-reveal-login"]).noRevealLogin, true);
 });
 
+test("loadConfig: 定期実行では Edu Share の自動ログインを無効にする", (t) => {
+  const keys = ["PAPER_PIPELINE_MANUAL_LOGIN", "EDU_SHARE_EMAIL", "EDU_SHARE_PASSWORD"];
+  const previous = keys.map((key) => process.env[key]);
+  t.after(() => {
+    for (const [index, key] of keys.entries()) {
+      const value = previous[index];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  process.env.EDU_SHARE_EMAIL = "fixture@example.invalid";
+  process.env.EDU_SHARE_PASSWORD = "fixture-password";
+  const overrides = { inbox: "/tmp/inbox", work: "/tmp/work" };
+
+  process.env.PAPER_PIPELINE_MANUAL_LOGIN = "0";
+  const manual = loadConfig(overrides);
+  assert.equal(manual.eduShareEmail, "fixture@example.invalid");
+  assert.equal(manual.eduSharePassword, "fixture-password");
+
+  process.env.PAPER_PIPELINE_MANUAL_LOGIN = "1";
+  const scheduled = loadConfig(overrides);
+  assert.equal(scheduled.eduShareEmail, "");
+  assert.equal(scheduled.eduSharePassword, "");
+});
+
 test("loadConfig: noRevealLogin は引数または環境変数 NO_REVEAL_LOGIN=1 を反映する", () => {
   const prev = process.env.NO_REVEAL_LOGIN;
   try {

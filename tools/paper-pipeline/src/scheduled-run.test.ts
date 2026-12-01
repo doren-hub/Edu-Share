@@ -413,14 +413,17 @@ test("runCatchingLogin: noRevealLogin 時に closeBrowser を呼んでから pro
   assert.deepEqual(events, ["closeBrowser", "exit:15"]);
 });
 
-test("runCatchingLogin: Chrome に案内を表示して待ち、ヘッドレスに戻して同じ処理を再試行する", async () => {
+test("runCatchingLogin: 遷移エラー後も Chrome でログインを待ち、ヘッドレスに戻して同じ処理を再試行する", async () => {
   const before = { page: {} } as BrowserSession;
   const loginUrl = "https://accounts.google.com/signin";
   const resumeUrl = "https://notebooklm.google.com/";
   const events: string[] = [];
   const visible = {
     page: {
-      goto: async (url: string) => events.push(`goto:${url}`),
+      goto: async (url: string) => {
+        events.push(`goto:${url}`);
+        throw new Error("navigation timeout after redirect");
+      },
       url: () => resumeUrl,
     },
     context: {
@@ -517,6 +520,7 @@ case "$*" in
     printf 'NEEDS_FILL=false\\nINBOX_COUNT=5\\n'
     ;;
   "start -- --headless --exit-on-quota")
+    test "$PAPER_PIPELINE_MANUAL_LOGIN" = 1
     echo "ログイン待ちを開始"
     test -f "$SCHEDULED_LOCK_DIR/pid"
     SECOND_RUN=1 /bin/bash "$SCHEDULED_TEST_SCRIPT"

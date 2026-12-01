@@ -211,6 +211,7 @@ export function loadConfig(overrides: CliOverrides): AppConfig {
   const exitOnQuota =
     overrides.exitOnQuota === true ||
     envFlagEnabled(process.env.NOTEBOOK_EXIT_ON_QUOTA);
+  const manualLogin = envFlagEnabled(process.env.PAPER_PIPELINE_MANUAL_LOGIN);
   return {
     inboxDir: resolvePathMaybe(inbox.trim(), cwd),
     workDir: resolvePathMaybe(work.trim(), cwd),
@@ -235,8 +236,8 @@ export function loadConfig(overrides: CliOverrides): AppConfig {
       (process.env.CHROME_USER_DATA_DIR ?? ".chrome-profile").trim(),
       PACKAGE_ROOT,
     ),
-    eduShareEmail: (process.env.EDU_SHARE_EMAIL ?? "").trim(),
-    eduSharePassword: (process.env.EDU_SHARE_PASSWORD ?? "").trim(),
+    eduShareEmail: manualLogin ? "" : (process.env.EDU_SHARE_EMAIL ?? "").trim(),
+    eduSharePassword: manualLogin ? "" : (process.env.EDU_SHARE_PASSWORD ?? "").trim(),
     stopOnError:
       overrides.stopOnError === true ||
       process.env.STOP_ON_ERROR === "1" ||

@@ -139,6 +139,7 @@ export async function waitUntilUnblocked(page: Page, context: string): Promise<v
   while (Date.now() - start < limit) {
     if (page.isClosed()) throw new Error(`${context}: 待ち中にブラウザが閉じられました`);
     const blocked =
+      !/^https?:\/\//i.test(page.url()) ||
       (await looksLikeGoogleLogin(page)) ||
       (await looksLikeCaptcha(page)) ||
       (await looksLikeBotChallenge(page));

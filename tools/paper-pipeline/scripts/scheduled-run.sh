@@ -230,7 +230,7 @@ if [ "$DRY_RUN" = true ]; then
   log "[dry-run] npm start -- --headless --exit-on-quota をスキップします"
 else
   PIPELINE_EXIT=0
-  npm start -- --headless --exit-on-quota >> "$LOG_FILE" 2>&1 || PIPELINE_EXIT=$?
+  PAPER_PIPELINE_MANUAL_LOGIN=1 npm start -- --headless --exit-on-quota >> "$LOG_FILE" 2>&1 || PIPELINE_EXIT=$?
   if [ "$PIPELINE_EXIT" -eq 15 ]; then
     log "注意: ログインまたは追加確認が完了しませんでした (終了コード: 15)。次回の定期実行で再試行します"
     exit 15
