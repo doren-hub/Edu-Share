@@ -34,6 +34,14 @@
     <!-- 定期実行で変更した状態ファイル、ログ、ロックのパスをここにも指定してください -->
     <key>EnvironmentVariables</key>
     <dict>
+        <!--
+        <key>PAPER_PIPELINE_STATUS_PATH</key>
+        <string>/PATH/TO/status.json</string>
+        <key>SCHEDULED_LOCK_DIR</key>
+        <string>/PATH/TO/paper-pipeline.lock</string>
+        <key>SCHEDULED_LOG_FILE</key>
+        <string>/PATH/TO/scheduled-run.log</string>
+        -->
         <key>PATH</key>
         <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
     </dict>

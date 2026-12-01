@@ -76,6 +76,25 @@ test("完了 0 件が 3 回続くと通知し、同じ停止と回復を繰り�
   assert.equal(finishRun(run({ report }), logPath, 3, recovered.status).notification, undefined);
 });
 
+test("待機後の再停止や停止原因の変化は新しい ID で通知する", () => {
+  const quota = finishRun(run({ code: 11 }), logPath, 3);
+  const idle = finishRun(run({ report: { ...pending, inbox_count: 0 } }), logPath, 3, quota.status);
+  const login = finishRun(run({
+    code: 15, report: { ...pending, stop: { reason: "login_required", service: "EduShare" } },
+  }), logPath, 3, idle.status);
+  assert.notEqual(login.status.incident_id, quota.status.incident_id);
+  assert.match(login.notification?.title ?? "", /Edu Share/);
+  const otherLogin = finishRun(run({
+    code: 15, report: { ...pending, stop: { reason: "login_required", service: "SciSpace" } },
+  }), logPath, 3, login.status);
+  assert.notEqual(otherLogin.status.incident_id, login.status.incident_id);
+  assert.match(otherLogin.notification?.title ?? "", /SciSpace/);
+  const stale = checkStaleness("2026-12-01T04:02:00.000Z", 7_200_000, logPath, otherLogin.status)!;
+  assert.equal(stale.status.reason, "not_running");
+  assert.notEqual(stale.status.incident_id, otherLogin.status.incident_id);
+  assert.ok(stale.notification);
+});
+
 test("古さは最終実行時刻から計り、初回実行にも猶予を設ける", () => {
   const first = checkStaleness(finishedAt, 7_200_000, logPath)!;
   assert.equal(first.status.reason, "awaiting_first_run");

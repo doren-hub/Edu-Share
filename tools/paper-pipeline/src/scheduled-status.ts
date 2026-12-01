@@ -85,8 +85,8 @@ function classifyRun(run: RunFinish, streak: number, threshold: number): Outcome
   if (code === EXIT_QUOTA) return stopped("quota");
   if (!report || report.crashed || ![0, 1, EXIT_WAITING_TIMEOUT].includes(code)) return stopped("crashed");
   if (report.completed > 0) return { result: "ok", reason: "completed" };
-  if (streak >= threshold && report.inbox_count > 0) return stopped("no_progress");
   if (code === 1 && report.failed + report.gave_up === 0) return stopped("crashed");
+  if (streak >= threshold && report.inbox_count > 0) return stopped("no_progress");
   if (report.inbox_count > 0) return { result: "idle", reason: "pending" };
   return { result: "idle", reason: "inbox_empty" };
 }
@@ -108,7 +108,8 @@ function applyOutcome(
   let incidentId = result === "ok" ? null : previous?.incident_id ?? null;
   let since = result === "ok" ? null : previous?.since ?? null;
   let notification: StatusNotification | undefined;
-  if (result === "stopped" && !incidentId) {
+  const sameStop = previous?.result === "stopped" && previous.reason === reason && previous.service === service;
+  if (result === "stopped" && (!incidentId || !sameStop)) {
     incidentId = randomUUID();
     since = incidentStart;
     notification = { title: message, body: nextAction ?? "" };
@@ -123,11 +124,11 @@ function applyOutcome(
 
 export function finishRun(run: RunFinish, logPath: string, threshold: number, previous?: ScheduledStatus) {
   const { phase, code, report } = run;
-  const observed = phase === "pipeline" && !!report && !report.crashed && [0, EXIT_WAITING_TIMEOUT].includes(code)
-    || phase === "pipeline" && !!report && !report.crashed && code === 1 && report.failed + report.gave_up > 0;
+  const observed = phase === "pipeline" && report && !report.crashed &&
+    (code === 0 || code === EXIT_WAITING_TIMEOUT || (code === 1 && report.failed + report.gave_up > 0));
   let streak = previous?.consecutive_no_progress ?? 0;
   if (report && report.completed > 0) streak = 0;
-  else if (observed && report) streak = report.inbox_count > 0 ? streak + 1 : 0;
+  else if (observed) streak = report.inbox_count > 0 ? streak + 1 : 0;
   return applyOutcome({
     schema_version: 1,
     generated_at: run.finishedAt,
@@ -152,7 +153,12 @@ export function checkStaleness(now: string, maxAgeMs: number, logPath: string, p
   const due = Date.parse(previous.last_run_finished_at ?? previous.generated_at) + maxAgeMs;
   if (Date.parse(now) <= due || previous.reason === "not_running") return;
   return applyOutcome(
-    { ...previous, generated_at: now, log_path: logPath },
+    {
+      schema_version: 1, generated_at: now, log_path: logPath,
+      last_run_started_at: previous.last_run_started_at, last_run_finished_at: previous.last_run_finished_at,
+      completed: previous.completed, failed: previous.failed, gave_up: previous.gave_up,
+      inbox_count: previous.inbox_count, consecutive_no_progress: previous.consecutive_no_progress,
+    },
     stopped("not_running"), previous, new Date(due).toISOString(),
   );
 }

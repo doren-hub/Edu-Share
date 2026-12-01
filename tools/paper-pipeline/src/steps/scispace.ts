@@ -438,7 +438,7 @@ export async function waitUntilSpecifiedFolderReady(
     }
     const reason = describe();
     await saveSciSpaceAccessEvidence(page, folderUrl, statuses, body, reason, diagnosticsRoot);
-    if (access?.state === "folder_unavailable" || !access) {
+    if (access?.state === "folder_unavailable") {
       throw new ServiceUnavailableError("scispace_folder_unavailable", `SciSpace: 指定フォルダを開けません（${reason}）`);
     }
     if (!headed) throw new SciSpaceFolderLoginError(folderUrl, reason);
