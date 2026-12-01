@@ -20,10 +20,10 @@ macOS の launchd を使って `paper-pipeline` を定期実行（例: 1 時間�
    - inbox 内の未処理論文数が設定値（既定 5 件、環境変数 `INBOX_MIN_PAPERS`）より少なければ、`npm run fill-inbox` を実行してライブラリから未処理論文を補充します。
    - macOS のアクセス権限不足（`EPERM`、`-1743`）により補充元を読み込めない場合、`fill-inbox` は終了コード 17 で終了し、スクリプトは警告を出します。inbox が空で補充もできなかった回は、何もしないまま正常終了（終了コード 0）で空回りするのを防ぐため、パイプラインを実行せずその終了コード（権限エラー時は 17、その他失敗時はその終了コード）で安全に処理を終了します。既定の動作や既存の終了コード（11、12、15、16）の意味は変わりません。
 4. **パイプラインの実行**
-   - `npm start -- --headless --exit-on-quota --no-reveal-login` を実行します。
+   - `npm start -- --headless --exit-on-quota` を実行します。
    - 枠が尽きるか進められる作業がなくなると、`--exit-on-quota` によりリセットを待たずにきりのいいところで終了し、次回の定期実行に備えます。
    - 進められる作業がなく生成待ちだけが一定時間（既定 60 分、`--max-waiting-minutes` または環境変数 `PAPER_MAX_WAITING_MINUTES` で変更可）続いた場合も、きりのいいところで終了コード 16（`EXIT_WAITING_TIMEOUT`）で終了し、次回の定期実行で続きから進みます。
-   - `--no-reveal-login` により、定期実行中にログインや追加確認が必要になった場合でも画面を開いて永久待機せず、Chrome を閉じて終了コード 15 で安全に終了します。
+   - ログインや追加確認が必要になった場合は、案内タブ付きの Chrome を開いて最大 15 分待ちます。完了するとヘッドレスに戻って処理を続けます。
 
 ---
 
@@ -189,7 +189,7 @@ cat tools/paper-pipeline/logs/scheduled-run.log | tail -n 30
 | `INBOX_MIN_PAPERS` | `5` | inbox の未処理論文がこの件数未満になると `fill-inbox` で補充します |
 | `NOTEBOOK_SHORT_STOP_PERCENT` | `85` | 短期枠の使用率がこの％を超えたら生成を止めます |
 | `NOTEBOOK_WEEKLY_STOP_PERCENT` | `100` | 週枠の使用率がこの％に達したら生成を止めます |
-| `NO_REVEAL_LOGIN` | `0`（`scheduled-run.sh` 経由では `--no-reveal-login` により `1` 相当） | ログイン要求検知時に画面付き Chrome を開かず終了コード 15 で終了します |
+| `NO_REVEAL_LOGIN` | `0` | `1` を明示すると、ログイン要求検知時に画面付き Chrome を開かず終了コード 15 で終了します |
 | `SCHEDULED_LOG_FILE` | `logs/scheduled-run.log` | 定期実行ログファイルの出力先パス。ログの誤コミットを防ぐため、Git 管理対象外の `tools/paper-pipeline/logs/` 配下を推奨します。このディレクトリ外に出力する場合は、出力先を別途 `.gitignore` などで Git 管理対象外にしてください |
 | `SCHEDULED_LOCK_DIR` | `/tmp/paper-pipeline-scheduled-run.lock` | 二重起動防止用ロックディレクトリのパス |
 
@@ -197,24 +197,13 @@ cat tools/paper-pipeline/logs/scheduled-run.log | tail -n 30
 
 ## 7. ログイン切れ（認証切れ）時の挙動と対処法
 
-定期実行（`--headless --no-reveal-login`）中に Google / NotebookLM や SciSpace のセッション・Cookie が切れている場合の挙動は以下のとおりです。
+定期実行中に Google / NotebookLM や SciSpace などのログインや追加確認が必要になると、専用プロファイルを使って Chrome が画面付きで開きます。画面表示には、ログイン中の macOS ユーザーの GUI セッションで動く LaunchAgent が必要です。
 
-1. **検知とログ出力**:
-   - ヘッドレス実行中にログイン画面に到達すると、`human.ts` の `NeedVisibleChromeError` が発生します。
-   - `--no-reveal-login`（または環境変数 `NO_REVEAL_LOGIN=1`）が指定されているため、画面付き Chrome は開かずにエラーログを出力し、ブラウザを閉じて終了コード 15（`EXIT_LOGIN_REQUIRED`）で即座に終了します。
-   - 定期実行スクリプト（`scheduled-run.sh`）はこれを受けてログに次の注意を出力します:
-     ```text
-     注意: ログインまたは追加確認が必要です (終了コード: 15)
-     ```
-2. **安全な終了と後続実行の保護**:
-   - 画面を開いて対話待ちでハングすることなく即座に終了し、ロックも確実に解放されるため、後続の定期実行や他プロセスがデッドロックすることはありません。
-3. **主人が行うログイン復旧手順**:
-   - ログに `注意: ログインまたは追加確認が必要です (終了コード: 15)` が記録されている場合は、主人が手動で画面付きモードを一度起動してログインを済ませてください:
-     ```bash
-     cd tools/paper-pipeline
-     npm run worker -- --headed --only <論文名.pdf>
-     ```
-   - ログイン情報は専用プロファイル（`tools/paper-pipeline/.chrome-profile/`）に保持されるため、ログイン完了後は次回の定期実行で自動継続されます。
+1. 「ログインが必要です」の案内タブが開いたら、その左隣のタブでログインや追加確認を行ってください。パスワードは手動で入力します。
+2. 完了を検知すると、Chrome がヘッドレスに戻り、同じ回の論文処理を再開します。定期実行のロックは待機中も保持され、その間に起動した回はスキップされます。
+3. 最大 15 分待っても完了しなければ、Chrome を閉じ、ログにタイムアウトを記録して終了コード 15（`EXIT_LOGIN_REQUIRED`）で終了します。次回の定期実行でも確認が必要なら案内が再び表示されます。
+
+手動実行で `--no-reveal-login` を指定した場合や、環境変数 `NO_REVEAL_LOGIN=1` を指定した場合は、画面を開かずに終了コード 15 で終了します。
 
 ---
 

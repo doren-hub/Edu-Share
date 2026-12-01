@@ -9,7 +9,13 @@ import {
   type BrowserSession,
 } from "./browser.ts";
 import { assertConfigPaths, helpText, loadConfig, parseArgv, type AppConfig } from "./config.ts";
-import { EXIT_LOGIN_REQUIRED, NeedVisibleChromeError, waitUntilUnblocked } from "./human.ts";
+import {
+  EXIT_LOGIN_REQUIRED,
+  LOGIN_WAIT_MINUTES,
+  LoginWaitTimeoutError,
+  NeedVisibleChromeError,
+  waitUntilUnblocked,
+} from "./human.ts";
 import { isMainModule } from "./orchestrate.ts";
 import { maybeLoginEduShare } from "./steps/edushare.ts";
 import { listEduMaterialRepairPdfs, listExistingWorkPapers, listInboxPdfs, listRawPasteRepairPdfs, listStudioFollowupPdfs, listVideoRepairPdfs, listWorkPdfs, mergeInboxAndVideoRepair } from "./inbox.ts";
@@ -57,24 +63,42 @@ function looksLikeLoginUrl(url: string): boolean {
   return /accounts\.google|signin\.google|\/auth\/login/i.test(url);
 }
 
-async function revealForLogin(
+export async function revealForLogin(
   session: BrowserSession,
   cfg: AppConfig,
   err: NeedVisibleChromeError,
+  deps: { relaunch?: typeof relaunch; waitUntilUnblocked?: typeof waitUntilUnblocked } = {},
 ): Promise<BrowserSession> {
+  const restart = deps.relaunch ?? relaunch;
+  const waitForLogin = deps.waitUntilUnblocked ?? waitUntilUnblocked;
   log(`${err.context}: ログイン確認のため Chrome を画面付きで開きます`);
-  session = await relaunch(session, withHeaded(cfg, true));
+  session = await restart(session, withHeaded(cfg, true));
+  const notice = await session.context.newPage();
+  await notice.setContent(`
+    <!doctype html>
+    <html lang="ja">
+      <meta charset="utf-8">
+      <title>ログインが必要です | Edu Share</title>
+      <h1>ログインまたは追加確認が必要です</h1>
+      <p>左隣のタブを開いて、ログインまたは追加確認を完了してください。</p>
+      <p>最大 ${LOGIN_WAIT_MINUTES} 分待ちます。完了すると論文の処理を再開します。</p>
+    </html>
+  `);
+  await notice.bringToFront();
   if (err.url) {
-    await session.page.goto(err.url, { waitUntil: "domcontentloaded", timeout: 30_000 }).catch(() => undefined);
+    await session.page.goto(err.url, { waitUntil: "domcontentloaded", timeout: 30_000 });
   }
   if (err.context === "Edu Share") {
-    await maybeLoginEduShare(session.page, cfg.eduShareBaseUrl, cfg.eduShareEmail, cfg.eduSharePassword);
+    await maybeLoginEduShare(session.page, cfg.eduShareBaseUrl, "", "");
   }
-  await waitUntilUnblocked(session.page, err.context);
-  if (cfg.headed) return session;
+  await waitForLogin(session.page, err.context);
+  if (cfg.headed) {
+    await notice.close().catch(() => undefined);
+    return session;
+  }
   const resume = session.page.url();
   log("ログインが終わったので Chrome をヘッドレスに戻します");
-  session = await relaunch(session, withHeaded(cfg, false));
+  session = await restart(session, withHeaded(cfg, false));
   if (resume && !looksLikeLoginUrl(resume)) {
     await session.page.goto(resume, { waitUntil: "domcontentloaded", timeout: 30_000 }).catch(() => undefined);
   }
@@ -324,7 +348,7 @@ async function main(): Promise<void> {
       log("失敗があるためブラウザは開いたまま 3 秒待ちます（確認用）");
       await session.page.waitForTimeout(3000).catch(() => undefined);
     }
-    await closeBrowser(session);
+    if (activeSession) await closeBrowser(activeSession);
     activeSession = null;
   }
 
@@ -342,6 +366,10 @@ async function main(): Promise<void> {
 
 if (isMainModule(import.meta.url)) {
   main().catch((e) => {
+    if (e instanceof LoginWaitTimeoutError) {
+      logError(e.message);
+      process.exit(EXIT_LOGIN_REQUIRED);
+    }
     logError(e instanceof Error ? e.stack ?? e.message : String(e));
     process.exit(1);
   });

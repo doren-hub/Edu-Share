@@ -10,7 +10,7 @@ set -euo pipefail
 #    - Notebook 利用枠確認（npm run quota-check 相当）
 #    - inbox 未処理論文数としきい値確認
 # 3. 判断結果に基づき、必要なら補充（npm run fill-inbox）
-# 4. パイプライン実行（npm start -- --headless --exit-on-quota --no-reveal-login）
+# 4. パイプライン実行（npm start -- --headless --exit-on-quota）
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PIPELINE_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -224,15 +224,16 @@ fi
 # -------------------------------------------------------------
 # 4. パイプラインを実行
 # -------------------------------------------------------------
-log "パイプラインを開始します: npm start -- --headless --exit-on-quota --no-reveal-login"
+log "パイプラインを開始します: npm start -- --headless --exit-on-quota"
 
 if [ "$DRY_RUN" = true ]; then
-  log "[dry-run] npm start -- --headless --exit-on-quota --no-reveal-login をスキップします"
+  log "[dry-run] npm start -- --headless --exit-on-quota をスキップします"
 else
   PIPELINE_EXIT=0
-  npm start -- --headless --exit-on-quota --no-reveal-login >> "$LOG_FILE" 2>&1 || PIPELINE_EXIT=$?
+  npm start -- --headless --exit-on-quota >> "$LOG_FILE" 2>&1 || PIPELINE_EXIT=$?
   if [ "$PIPELINE_EXIT" -eq 15 ]; then
-    log "注意: ログインまたは追加確認が必要です (終了コード: 15)。主人が画面付きモード等でログインを完了してください"
+    log "注意: ログインまたは追加確認が完了しませんでした (終了コード: 15)。次回の定期実行で再試行します"
+    exit 15
   elif [ "$PIPELINE_EXIT" -eq 16 ]; then
     log "生成待ちタイムアウトのため一時終了しました (終了コード: 16)。次回の定期実行で続きから再開します"
   else

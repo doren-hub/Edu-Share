@@ -5,8 +5,12 @@ import {
   pageLooksLikeGoogleLogin,
   pageLooksLikeLoginWall,
   pageLooksLikeBotChallenge,
+  LOGIN_WAIT_MINUTES,
+  LoginWaitTimeoutError,
   NeedVisibleChromeError,
+  waitUntilUnblocked,
 } from "./human.ts";
+import type { Page } from "playwright";
 
 test("humanPauseMode: ヘッドレスは画面付きへ上げる。画面付きは Enter か poll", () => {
   assert.equal(humanPauseMode({ headed: false, stdinIsTty: true }), "promote");
@@ -49,6 +53,24 @@ test("NeedVisibleChromeError: ヘッドレス側が画面付きへ渡す", () =>
   assert.match(e.url, /accounts\.google/);
   assert.equal(e.reason, "テスト理由");
   assert.match(e.message, /テスト理由/);
+});
+
+test("waitUntilUnblocked: ログインが期限内に終わらなければタイムアウトを返す", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 0 });
+  const page = {
+    isClosed: () => false,
+    url: () => "https://accounts.google.com/signin",
+    locator: () => ({
+      innerText: async () => {
+        t.mock.timers.tick(LOGIN_WAIT_MINUTES * 60_000);
+        return "アカウントを選択してください";
+      },
+    }),
+  } as unknown as Page;
+  await assert.rejects(waitUntilUnblocked(page, "NotebookLM"), {
+    name: LoginWaitTimeoutError.name,
+    message: "NotebookLM: ログイン待ちがタイムアウトしました",
+  });
 });
 
 test("pageLooksLikeBotChallenge: Cloudflare や Turnstile、キャプチャを判定する", () => {
