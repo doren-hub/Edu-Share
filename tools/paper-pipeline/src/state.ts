@@ -75,6 +75,8 @@ export type PaperState = {
   sciTitleRejected?: boolean;
   /** PDF と照合して採用した代替題名。現在の題名と一致するときだけ使う。 */
   sciTitleFallback?: string;
+  /** 再試行対象として記録済みの失敗カード数（古い失敗カードで無限再生成しないため） */
+  studioFailedCount?: Partial<Record<StudioStageId, number>>;
 };
 
 export function emptyState(partial: Pick<PaperState, "filename" | "inboxPdfPath" | "paperDir">): PaperState {
@@ -149,6 +151,18 @@ export function loadState(paperDir: string, fallback: PaperState): PaperState {
       descRepairAttempts: Math.max(0, Math.floor(Number(parsed.descRepairAttempts) || 0)),
       descRepairGaveUp: typeof parsed.descRepairGaveUp === "string" ? parsed.descRepairGaveUp : "",
       sciTitleRejected: Boolean(parsed.sciTitleRejected),
+      studioFailedCount:
+        parsed.studioFailedCount && typeof parsed.studioFailedCount === "object"
+          ? Object.fromEntries(
+              Object.entries(parsed.studioFailedCount).filter(
+                ([k, v]) =>
+                  (STUDIO_STAGES as readonly string[]).includes(k) &&
+                  typeof v === "number" &&
+                  Number.isFinite(v) &&
+                  v >= 0,
+              ),
+            )
+          : undefined,
       industry: typeof parsed.industry === "string" ? parsed.industry : fallback.industry ?? "",
       paperDir,
       inboxPdfPath: fallback.inboxPdfPath,

@@ -316,6 +316,14 @@ export function studioOutputScanIncomplete(text: string): boolean {
   return true;
 }
 
+/** 失敗した Studio 出力カード（「再試行」ボタンや生成失敗文言）か */
+export function isFailedStudioCardText(text: string): boolean {
+  const t = text.replace(/\s+/g, " ").trim();
+  if (!t) return false;
+  if (/生成に失敗|couldn't generate|failed to generate/i.test(t)) return true;
+  return /再試行/.test(t) && /失敗|削除|生成|エラー|動画|スライド|クイズ|フラッシュ|単語/i.test(t);
+}
+
 /** チャット欄のカスタマイズ（Studio の生成ダイアログではない） */
 export function isChatCustomizeLabel(text: string): boolean {
   const t = text.replace(/\s+/g, " ").trim();
