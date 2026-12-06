@@ -965,7 +965,7 @@ test("NotebookLM Studio viewer return and stage transitions", async (t) => {
       }
     });
 
-    await t.test("Issue #362: 失敗カード（再試行）があれば猶予内でも待たず作り直す", async () => {
+    await t.test("Issue #362: 失敗カード（再試行）があれば猶予内でも待たず作り直し、古い失敗カードが残っても 2 回目は重複生成しない", async () => {
       const page = await context.newPage();
       const { paperDir, state } = makeTempState({
         completed: ["nlm-slides", "nlm-quiz", "nlm-flashcards"],
@@ -979,13 +979,6 @@ test("NotebookLM Studio viewer return and stage transitions", async (t) => {
           hasFlashcardsReady: true,
           slidesState: "ready",
           videoState: "failed",
-        });
-        await page.evaluate(() => {
-          const origConfirm = (window as unknown as { confirmGenerate: () => void }).confirmGenerate;
-          (window as unknown as { confirmGenerate: () => void }).confirmGenerate = () => {
-            document.getElementById("card-video")?.remove();
-            origConfirm();
-          };
         });
 
         await assert.rejects(
@@ -1001,8 +994,26 @@ test("NotebookLM Studio viewer return and stage transitions", async (t) => {
           },
         );
 
-        const kickedOff = await page.evaluate(() => (window as unknown as { __kickedOff: string[] }).__kickedOff);
-        assert.deepEqual(kickedOff, ["video"]);
+        const kickedAfterFirst = await page.evaluate(() => (window as unknown as { __kickedOff: string[] }).__kickedOff);
+        assert.deepEqual(kickedAfterFirst, ["video"]);
+        assert.equal(state.studioFailedCount?.["nlm-video"], 1);
+
+        // 2 回目: 古い失敗カードがページに残っていても、猶予内なら重複して生成を押さない
+        await assert.rejects(
+          () =>
+            runStudioParallel(page, paperDir, state, [], false, {
+              outputReadyTimeoutMs: 500,
+              kickoffConfirmMs: 300,
+            }),
+          (err: unknown) => {
+            assert.ok(err instanceof GenerationWaitingError);
+            assert.equal(err.stage, "nlm-video");
+            return true;
+          },
+        );
+
+        const kickedAfterSecond = await page.evaluate(() => (window as unknown as { __kickedOff: string[] }).__kickedOff);
+        assert.deepEqual(kickedAfterSecond, ["video"]);
       } finally {
         await page.close();
         rmSync(paperDir, { recursive: true, force: true });

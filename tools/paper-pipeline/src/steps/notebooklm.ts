@@ -1279,6 +1279,7 @@ async function generateStudioItem(
     );
   }
   const outputsBefore = await studioOutputCount(page);
+  const failedCardsBefore = (await studioArtifactCards(page)).filter((c) => c.failed).length;
   log(`Studio: 生成前の出力カード ${outputsBefore} 件`);
   let generated: boolean;
   try {
@@ -1298,7 +1299,7 @@ async function generateStudioItem(
   if (opts.kickoff) {
     const confirmUntil = Date.now() + (opts.kickoffConfirmMs ?? 8_000);
     while (Date.now() < confirmUntil) {
-      await clickFailedStudioRetry(page);
+      if (failedCardsBefore === 0) await clickFailedStudioRetry(page);
       const t = await notebookBody(page);
       const newOutput = (await studioOutputCount(page)) > outputsBefore;
       if (newOutput && !textLooksLikeGenerating(t)) {
@@ -1312,7 +1313,11 @@ async function generateStudioItem(
         }
         return "complete";
       }
-      if (textLooksLikeStudioFailure(t)) {
+      const failedCardsNow = (await studioArtifactCards(page)).filter((c) => c.failed).length;
+      if (
+        failedCardsNow > failedCardsBefore ||
+        (failedCardsBefore === 0 && textLooksLikeStudioFailure(t))
+      ) {
         throw new Error("Studio 生成が失敗したままです（再試行が出ています）");
       }
       await page.waitForTimeout(1_000);
@@ -2346,8 +2351,18 @@ async function unmarkStaleStudioStarts(
   const failedVideoSummaries = await failedStudioArtifactSummaries(page, "video");
   const busySlides = busySlidesSummaries.length > 0;
   const busyVideo = busyVideoSummaries.length > 0;
-  const failedSlides = failedSlidesSummaries.length > 0;
-  const failedVideo = failedVideoSummaries.length > 0;
+  const ackSlidesFailed = state.studioFailedCount?.["nlm-slides"] ?? 0;
+  const ackVideoFailed = state.studioFailedCount?.["nlm-video"] ?? 0;
+  if (failedSlidesSummaries.length < ackSlidesFailed || failedVideoSummaries.length < ackVideoFailed) {
+    state.studioFailedCount = {
+      ...state.studioFailedCount,
+      "nlm-slides": failedSlidesSummaries.length,
+      "nlm-video": failedVideoSummaries.length,
+    };
+    saveState(state);
+  }
+  const failedSlides = failedSlidesSummaries.length > ackSlidesFailed;
+  const failedVideo = failedVideoSummaries.length > ackVideoFailed;
   const startRecent = generationStartIsRecent(state);
   if (startRecent && !failedSlides && !failedVideo) {
     log("生成開始から間もないので、出力カードがまだ無くてもやり直ししません（理由: 生成開始猶予内）");
@@ -2397,6 +2412,9 @@ async function unmarkStaleStudioStarts(
           ? "nlm-slides は失敗カード（再試行）があるため、やり直しします"
           : "nlm-slides は開始記録があるが出力も生成中もないので、やり直しします",
       );
+      if (failedSlides) {
+        state.studioFailedCount = { ...state.studioFailedCount, "nlm-slides": failedSlidesSummaries.length };
+      }
       unmarkStudioStarted(state, "nlm-slides");
       if (state.waitingFor === "nlm-slides") state.waitingFor = "";
       saveState(state);
@@ -2411,6 +2429,9 @@ async function unmarkStaleStudioStarts(
           ? "nlm-video は失敗カード（再試行）があるため、やり直しします"
           : "nlm-video は開始記録があるが出力も生成中もないので、やり直しします",
       );
+      if (failedVideo) {
+        state.studioFailedCount = { ...state.studioFailedCount, "nlm-video": failedVideoSummaries.length };
+      }
       unmarkStudioStarted(state, "nlm-video");
       state.kickoffRetryAt = "";
       if (state.waitingFor === "nlm-video") state.waitingFor = "";
@@ -2724,7 +2745,8 @@ export async function runStudioParallel(
         }
         markStudioStarted(state, "nlm-video");
       } else if (hasStudioStarted(state, "nlm-video")) {
-        const failedVideo = await hasFailedStudioArtifact(page, "video");
+        const failedVideoCount = (await failedStudioArtifactSummaries(page, "video")).length;
+        const failedVideo = failedVideoCount > (state.studioFailedCount?.["nlm-video"] ?? 0);
         const waitReason = failedVideo
           ? ""
           : viewerOpen
@@ -2742,6 +2764,10 @@ export async function runStudioParallel(
               ? "nlm-video は失敗カード（再試行）があるため、生成をやり直します"
               : "nlm-video は開始記録があるが出力カードが無いので、生成をやり直します",
           );
+          if (failedVideo) {
+            state.studioFailedCount = { ...state.studioFailedCount, "nlm-video": failedVideoCount };
+            saveState(state);
+          }
           unmarkStudioStarted(state, "nlm-video");
           await kick(
             "nlm-video",
