@@ -691,3 +691,169 @@ exit 0
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("countInboxPdfs / decideScheduledRun: 打ち切り済み論文を除いた処理可能件数で補充を判定し、壊れた state.json は安全側に数える", async (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), "test-given-up-inbox-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const inboxDir = join(tmp, "inbox");
+  const workDir = join(tmp, "work");
+  mkdirSync(inboxDir, { recursive: true });
+  mkdirSync(workDir, { recursive: true });
+
+  const writePaper = (stem: string, stateJson?: string) => {
+    writeFileSync(join(inboxDir, `${stem}.pdf`), "%PDF-1.4");
+    if (stateJson !== undefined) {
+      const pDir = join(workDir, stem);
+      mkdirSync(pDir, { recursive: true });
+      writeFileSync(join(pDir, "state.json"), stateJson, "utf8");
+    }
+  };
+
+  for (let i = 1; i <= 5; i++) {
+    writePaper(`given-up-${i}`, JSON.stringify({ giveUp: { at: "2026-12-01T00:00:00Z", reason: "失敗上限" } }));
+  }
+
+  const okUsage = {
+    providers: [
+      { metrics: [{ label: "Gemini Notebook (短期枠)", used_percent: 20, reset_at: "2026-12-01 20:00" }] },
+    ],
+  };
+  const cfg = mockQuotaConfig();
+
+  // 1. 全部打ち切り済みのときは処理可能 0 件となり、補充が必要になる
+  const allGivenUp = await decideScheduledRun([], cfg, inboxDir, { minInbox: 5, workDir }, {
+    fetchJson: async () => okUsage,
+  });
+  assert.equal(allGivenUp.action, "run");
+  if (allGivenUp.action === "run") {
+    assert.equal(allGivenUp.totalInboxCount, 5);
+    assert.equal(allGivenUp.givenUpCount, 5);
+    assert.equal(allGivenUp.inboxCount, 0);
+    assert.equal(allGivenUp.fillInbox, true);
+  }
+
+  // 2. 一部だけ打ち切り済みのときは処理できる数でしきい値と比べる (5 + 3 = 8 本中、処理可能 3 本 < 5)
+  for (let i = 1; i <= 3; i++) {
+    writePaper(`active-${i}`);
+  }
+  const partial = await decideScheduledRun([], cfg, inboxDir, { minInbox: 5, workDir }, {
+    fetchJson: async () => okUsage,
+  });
+  assert.equal(partial.action, "run");
+  if (partial.action === "run") {
+    assert.equal(partial.totalInboxCount, 8);
+    assert.equal(partial.givenUpCount, 5);
+    assert.equal(partial.inboxCount, 3);
+    assert.equal(partial.fillInbox, true);
+  }
+
+  // 3. state.json が壊れているときは安全側（処理可能として数える）に倒れる
+  writePaper("corrupt-1", "{not valid json");
+  writePaper("active-4");
+  const withCorrupt = await decideScheduledRun([], cfg, inboxDir, { minInbox: 5, workDir }, {
+    fetchJson: async () => okUsage,
+  });
+  assert.equal(withCorrupt.action, "run");
+  if (withCorrupt.action === "run") {
+    assert.equal(withCorrupt.totalInboxCount, 10);
+    assert.equal(withCorrupt.givenUpCount, 5);
+    assert.equal(withCorrupt.inboxCount, 5);
+    assert.equal(withCorrupt.fillInbox, false);
+  }
+});
+
+test("scheduled-run-cli: 判定ログと --env に総数・打ち切り済み数・処理可能数を出力する", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "test-sched-cli-given-up-"));
+  try {
+    const inboxDir = join(tmp, "inbox");
+    const workDir = join(tmp, "work");
+    const mockBin = join(tmp, "bin");
+    mkdirSync(inboxDir, { recursive: true });
+    mkdirSync(join(workDir, "p1"), { recursive: true });
+    mkdirSync(join(workDir, "p2"), { recursive: true });
+    mkdirSync(mockBin, { recursive: true });
+    writeFileSync(join(mockBin, "ps"), "#!/bin/sh\necho 'COMMAND'\n", { mode: 0o755 });
+    writeFileSync(join(inboxDir, "p1.pdf"), "%PDF-1.4");
+    writeFileSync(join(inboxDir, "p2.pdf"), "%PDF-1.4");
+    writeFileSync(join(inboxDir, "p3.pdf"), "%PDF-1.4");
+    writeFileSync(join(workDir, "p1", "state.json"), JSON.stringify({ giveUp: { at: "2026-12-01T00:00:00Z", reason: "test" } }));
+    writeFileSync(join(workDir, "p2", "state.json"), JSON.stringify({ giveUp: { at: "2026-12-01T00:00:00Z", reason: "test" } }));
+
+    const cliPath = fileURLToPath(new URL("./scheduled-run-cli.ts", import.meta.url));
+    const cliEnv = {
+      ...process.env,
+      PATH: `${mockBin}:${process.env.PATH ?? ""}`,
+      INBOX_MIN_PAPERS: "5",
+      CHROME_USER_DATA_DIR: join(tmp, "chrome-profile"),
+    };
+    const envOut = execFileSync(
+      process.execPath,
+      ["--import", "tsx", cliPath, "--env", "--inbox", inboxDir, "--work", workDir, "--ignore-notebook-quota"],
+      { encoding: "utf8", env: cliEnv },
+    );
+    assert.match(envOut, /^INBOX_COUNT=1$/m);
+    assert.match(envOut, /^TOTAL_INBOX_COUNT=3$/m);
+    assert.match(envOut, /^GIVEN_UP_COUNT=2$/m);
+    assert.match(envOut, /^NEEDS_FILL=true$/m);
+
+    const logOut = execFileSync(
+      process.execPath,
+      ["--import", "tsx", cliPath, "--inbox", inboxDir, "--work", workDir, "--ignore-notebook-quota"],
+      { encoding: "utf8", env: cliEnv },
+    );
+    assert.match(logOut, /\[実行判定\] inbox 未処理: 処理可能 1 件 \/ 打ち切り済み 2 件 \/ 合計 3 件 \(しきい値: 5 件\) -> 補充: 必要/);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("scripts/scheduled-run.sh: すべて打ち切り済みで補充しても増えないときは stopped (all_given_up) になる", (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), "test-sched-all-given-up-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const scriptPath = fileURLToPath(new URL("../scripts/scheduled-run.sh", import.meta.url));
+  const mockBin = join(tmp, "bin");
+  mkdirSync(mockBin, { recursive: true });
+  const mockNpm = join(mockBin, "npm");
+  const statusPath = join(tmp, "status.json");
+  const lockDir = join(tmp, "lock");
+  const logFile = join(tmp, "scheduled.log");
+
+  writeFileSync(mockNpm, `#!/bin/sh
+set -eu
+case "$*" in
+  "run --silent scheduled-decide -- --env")
+    printf 'ACTION=run\\nNEEDS_FILL=true\\nINBOX_COUNT=0\\nTOTAL_INBOX_COUNT=6\\nGIVEN_UP_COUNT=6\\nMIN_INBOX=5\\nEXIT_CODE=0\\nDETAIL=ok\\n'
+    ;;
+  "run fill-inbox")
+    echo "補充できる新しい論文がありません"
+    ;;
+  "start -- --headless --exit-on-quota")
+    printf '%s\n' '{"completed":0,"failed":0,"gave_up":0,"inbox_count":0,"given_up_count":6}' > "$PAPER_PIPELINE_RUN_REPORT_PATH"
+    ;;
+  *)
+    echo "unexpected npm: $*" >&2
+    exit 99
+    ;;
+esac
+`, { mode: 0o755 });
+
+  execFileSync("/bin/bash", [scriptPath], {
+    env: {
+      ...process.env,
+      PATH: [mockBin, "/opt/homebrew/bin", "/usr/local/bin", join(homedir(), ".nvm/current/bin"), process.env.PATH].join(":"),
+      PAPER_PIPELINE_STATUS_PATH: statusPath,
+      PAPER_PIPELINE_NOTIFICATIONS: "off",
+      SCHEDULED_LOCK_DIR: lockDir,
+      SCHEDULED_LOG_FILE: logFile,
+    },
+    timeout: 10_000,
+    stdio: "pipe",
+  });
+
+  const status = JSON.parse(readFileSync(statusPath, "utf8"));
+  assert.equal(status.result, "stopped");
+  assert.equal(status.reason, "all_given_up");
+  assert.match(status.message, /6 本/);
+  assert.match(status.next_action, /--retry-given-up/);
+  assert.ok(status.incident_id);
+});

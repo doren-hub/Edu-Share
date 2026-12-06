@@ -151,6 +151,7 @@ function initialStatus(
   kickoffBegun: boolean;
   kickoffSettled: boolean;
   harvestable: boolean;
+  givenUp: boolean;
 } {
   const state = loadPaperState(item);
   const kickoffBegun = studioKickoffBegun(state, skip);
@@ -158,11 +159,11 @@ function initialStatus(
   const harvestable = hasHarvestableWork(state, selected);
   if (prepareGivenUp(state, retryGivenUp)) {
     log(`オーケストレータ: ${item.filename} は打ち切り済みのためスキップ（${state.giveUp!.reason}）`);
-    return { status: "skipped", nextCheckAt: 0, kickoffBegun, kickoffSettled, harvestable: false };
+    return { status: "skipped", nextCheckAt: 0, kickoffBegun, kickoffSettled, harvestable: false, givenUp: true };
   }
   const coolUntil = retryUntilMs(state);
   if (coolUntil > Date.now()) {
-    return { status: "waiting", nextCheckAt: coolUntil, kickoffBegun, kickoffSettled, harvestable };
+    return { status: "waiting", nextCheckAt: coolUntil, kickoffBegun, kickoffSettled, harvestable, givenUp: false };
   }
   if (hasDoneMarker(item.paperDir)) {
     if (
@@ -171,20 +172,20 @@ function initialStatus(
       missingEduUploads(state, selected).length > 0 ||
       missingStudioStages(state, selected).length > 0
     ) {
-      return { status: "ready", nextCheckAt: 0, kickoffBegun, kickoffSettled, harvestable: true };
+      return { status: "ready", nextCheckAt: 0, kickoffBegun, kickoffSettled, harvestable: true, givenUp: false };
     }
-    return { status: "done", nextCheckAt: 0, kickoffBegun, kickoffSettled, harvestable: false };
+    return { status: "done", nextCheckAt: 0, kickoffBegun, kickoffSettled, harvestable: false, givenUp: false };
   }
   if (state.skippedAlreadyUploaded) {
-    return { status: "skipped", nextCheckAt: 0, kickoffBegun, kickoffSettled, harvestable: false };
+    return { status: "skipped", nextCheckAt: 0, kickoffBegun, kickoffSettled, harvestable: false, givenUp: false };
   }
   if (state.waitingFor && isCompleted(state, state.waitingFor)) {
-    return { status: "ready", nextCheckAt: 0, kickoffBegun, kickoffSettled, harvestable };
+    return { status: "ready", nextCheckAt: 0, kickoffBegun, kickoffSettled, harvestable, givenUp: false };
   }
   if (state.waitingFor && kickoffSettled) {
-    return { status: "waiting", nextCheckAt: Date.now(), kickoffBegun, kickoffSettled, harvestable };
+    return { status: "waiting", nextCheckAt: Date.now(), kickoffBegun, kickoffSettled, harvestable, givenUp: false };
   }
-  return { status: "ready", nextCheckAt: 0, kickoffBegun, kickoffSettled, harvestable };
+  return { status: "ready", nextCheckAt: 0, kickoffBegun, kickoffSettled, harvestable, givenUp: false };
 }
 
 export { EXIT_WAITING_TIMEOUT };
@@ -397,6 +398,7 @@ export async function orchestrate(
     tracks.set(item.filename, { item, retries: 0, fromUsed: false, giveUp: emptyGiveUpTrack() });
     const init = initialStatus(item, skip, cfg.studioGenerate, retryGivenUp);
     if (init.status === "ready" || init.status === "waiting") report.inbox_count += 1;
+    if (init.givenUp) report.given_up_count = (report.given_up_count ?? 0) + 1;
     jobs.push({
       id: item.filename,
       mtime: cfg.newestFirst ? -mtimeMs(item.absPath) : mtimeMs(item.absPath),

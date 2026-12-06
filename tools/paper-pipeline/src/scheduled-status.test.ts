@@ -124,3 +124,34 @@ test("状態を置き換えた後は完全な JSON のみが残り、ログパ�
   assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), second.status);
   assert.deepEqual(readdirSync(join(dir, "data")), ["status.json"]);
 });
+
+test("inbox がすべて打ち切り済みのときは stopped (all_given_up) で 1 回だけ通知し、本数と --retry-given-up を案内する", () => {
+  const report = { completed: 0, failed: 0, gave_up: 0, inbox_count: 0, given_up_count: 8 };
+  const first = finishRun(run({ inboxCount: 0, report }), logPath, 3);
+  assert.equal(first.status.result, "stopped");
+  assert.equal(first.status.reason, "all_given_up");
+  assert.equal(first.status.consecutive_no_progress, 0);
+  assert.match(first.status.message, /8 本/);
+  assert.match(first.status.next_action ?? "", /8 本/);
+  assert.match(first.status.next_action ?? "", /--retry-given-up/);
+  assert.deepEqual(first.notification, {
+    title: first.status.message,
+    body: first.status.next_action ?? "",
+  });
+
+  const second = finishRun(run({ inboxCount: 0, report }), logPath, 3, first.status);
+  assert.equal(second.status.result, "stopped");
+  assert.equal(second.status.reason, "all_given_up");
+  assert.equal(second.status.incident_id, first.status.incident_id);
+  assert.equal(second.notification, undefined);
+
+  const recovered = finishRun(
+    run({ inboxCount: 1, report: { completed: 1, failed: 0, gave_up: 0, inbox_count: 1, given_up_count: 8 } }),
+    logPath,
+    3,
+    second.status,
+  );
+  assert.equal(recovered.status.result, "ok");
+  assert.equal(recovered.status.incident_id, null);
+  assert.match(recovered.notification?.title ?? "", /回復/);
+});
