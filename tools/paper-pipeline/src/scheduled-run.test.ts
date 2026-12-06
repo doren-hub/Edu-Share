@@ -767,24 +767,29 @@ test("scheduled-run-cli: 判定ログと --env に総数・打ち切り済み数
   try {
     const inboxDir = join(tmp, "inbox");
     const workDir = join(tmp, "work");
-    const quotaFile = join(tmp, "quota.json");
+    const mockBin = join(tmp, "bin");
     mkdirSync(inboxDir, { recursive: true });
     mkdirSync(join(workDir, "p1"), { recursive: true });
     mkdirSync(join(workDir, "p2"), { recursive: true });
+    mkdirSync(mockBin, { recursive: true });
+    writeFileSync(join(mockBin, "ps"), "#!/bin/sh\necho 'COMMAND'\n", { mode: 0o755 });
     writeFileSync(join(inboxDir, "p1.pdf"), "%PDF-1.4");
     writeFileSync(join(inboxDir, "p2.pdf"), "%PDF-1.4");
     writeFileSync(join(inboxDir, "p3.pdf"), "%PDF-1.4");
     writeFileSync(join(workDir, "p1", "state.json"), JSON.stringify({ giveUp: { at: "2026-12-01T00:00:00Z", reason: "test" } }));
     writeFileSync(join(workDir, "p2", "state.json"), JSON.stringify({ giveUp: { at: "2026-12-01T00:00:00Z", reason: "test" } }));
-    writeFileSync(quotaFile, JSON.stringify({
-      providers: [{ metrics: [{ label: "Gemini Notebook (短期枠)", used_percent: 10, reset_at: "2026-12-01 20:00" }] }],
-    }));
 
     const cliPath = fileURLToPath(new URL("./scheduled-run-cli.ts", import.meta.url));
+    const cliEnv = {
+      ...process.env,
+      PATH: `${mockBin}:${process.env.PATH ?? ""}`,
+      INBOX_MIN_PAPERS: "5",
+      CHROME_USER_DATA_DIR: join(tmp, "chrome-profile"),
+    };
     const envOut = execFileSync(
       process.execPath,
-      ["--import", "tsx", cliPath, "--env", "--inbox", inboxDir, "--work", workDir, "--notebook-quota-file", quotaFile],
-      { encoding: "utf8" },
+      ["--import", "tsx", cliPath, "--env", "--inbox", inboxDir, "--work", workDir, "--ignore-notebook-quota"],
+      { encoding: "utf8", env: cliEnv },
     );
     assert.match(envOut, /^INBOX_COUNT=1$/m);
     assert.match(envOut, /^TOTAL_INBOX_COUNT=3$/m);
@@ -793,8 +798,8 @@ test("scheduled-run-cli: 判定ログと --env に総数・打ち切り済み数
 
     const logOut = execFileSync(
       process.execPath,
-      ["--import", "tsx", cliPath, "--inbox", inboxDir, "--work", workDir, "--notebook-quota-file", quotaFile],
-      { encoding: "utf8" },
+      ["--import", "tsx", cliPath, "--inbox", inboxDir, "--work", workDir, "--ignore-notebook-quota"],
+      { encoding: "utf8", env: cliEnv },
     );
     assert.match(logOut, /\[実行判定\] inbox 未処理: 処理可能 1 件 \/ 打ち切り済み 2 件 \/ 合計 3 件 \(しきい値: 5 件\) -> 補充: 必要/);
   } finally {
