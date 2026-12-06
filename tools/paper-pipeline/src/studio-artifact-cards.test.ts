@@ -4,6 +4,7 @@ import { chromium } from "playwright";
 import { hasSlideDeckInStudioText, shouldKickoffSlides } from "./studio-cards.ts";
 import {
   hasBusyStudioArtifact,
+  hasFailedStudioArtifact,
   hasInProgressStudioArtifact,
   hasReadyStudioArtifact,
   hasStudioArtifact,
@@ -200,6 +201,36 @@ test("Studio artifact fixture: kinds, ready state and covered title buttons", as
 
       assert.equal(await openStudioArtifact(page, "flashcards"), true);
       assert.equal(await page.locator("body").getAttribute("data-opened"), "fc-browser");
+    });
+    await t.test("Issue #362: failed cards with Retry are not treated as in-progress or existing artifacts", async () => {
+      await page.setContent(`
+        <artifact-library-item style="display:block;position:relative;width:400px;height:80px">
+          <div class="artifact-button-content">
+            <div class="artifact-primary-content">
+              <mat-icon>videocam</mat-icon>
+              <span>動画解説の生成に失敗しました</span>
+              <button>再試行</button>
+              <button>削除</button>
+            </div>
+          </div>
+        </artifact-library-item>
+        <artifact-library-item style="display:block;position:relative;width:400px;height:80px">
+          <div class="artifact-button-content">
+            <div class="artifact-primary-content">
+              <mat-icon>tablet</mat-icon>
+              <span>スライド資料の生成に失敗しました</span>
+              <button>Retry</button>
+            </div>
+          </div>
+        </artifact-library-item>
+      `);
+      assert.equal(await hasFailedStudioArtifact(page, "video"), true);
+      assert.equal(await hasFailedStudioArtifact(page, "slides"), true);
+      assert.equal(await hasInProgressStudioArtifact(page, "video"), false);
+      assert.equal(await hasInProgressStudioArtifact(page, "slides"), false);
+      assert.equal(await hasBusyStudioArtifact(page, "video"), false);
+      assert.equal(await hasStudioArtifact(page, "slides"), false);
+      assert.equal(await hasReadyStudioArtifact(page, "slides"), false);
     });
   } finally {
     await browser.close();

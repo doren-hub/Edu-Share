@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Page } from "playwright";
 import { emptyState, loadState, hasStudioStarted, isCompleted, type PaperState } from "../state.ts";
-import { GenerationWaitingError } from "../waiting.ts";
+import { GENERATION_START_GRACE_MS, GenerationWaitingError } from "../waiting.ts";
 import { StudioQuotaReachedError } from "../notebook-quota.ts";
 import {
   tryKickoffStudio,
@@ -83,9 +83,10 @@ async function mountStudioFixture(
   opts: {
     hasQuizReady?: boolean;
     hasFlashcardsReady?: boolean;
-    slidesState?: "none" | "generating" | "ready";
+    slidesState?: "none" | "generating" | "ready" | "failed";
     slideReadyToast?: boolean;
-    videoState?: "none" | "generating" | "ready";
+    videoState?: "none" | "generating" | "ready" | "failed";
+    noiseText?: string;
     closeVia?: "close-button" | "breadcrumb";
     videoDialog?: "dialog" | "overlay" | "heading" | "none" | "auto-generate";
     videoSelected?: boolean;
@@ -105,6 +106,7 @@ async function mountStudioFixture(
           <button>ソースを追加</button>
           <div>1 件のソース</div>
           <div>turbulence-paper.pdf</div>
+          ${opts.noiseText ? `<div id="noise-text">${opts.noiseText}</div>` : ""}
         </div>
 
         <div id="studio-panel" style="position:fixed;left:760px;top:0;width:480px;height:800px">
@@ -149,7 +151,18 @@ async function mountStudioFixture(
                           </div>
                         </div>
                       </artifact-library-item>`
-                    : ""
+                    : opts.slidesState === "failed"
+                      ? `<artifact-library-item id="card-slides" style="display:block;position:relative;width:380px;height:68px">
+                          <div class="artifact-button-content">
+                            <div class="artifact-primary-content" id="artifact-labels-slides">
+                              <span class="artifact-icon">tablet</span>
+                              <span class="artifact-title">スライド資料の生成に失敗しました</span>
+                              <button>再試行</button>
+                              <button>削除</button>
+                            </div>
+                          </div>
+                        </artifact-library-item>`
+                      : ""
               }
 
               ${
@@ -176,7 +189,18 @@ async function mountStudioFixture(
                           </div>
                         </div>
                       </artifact-library-item>`
-                    : ""
+                    : opts.videoState === "failed"
+                      ? `<artifact-library-item id="card-video" style="display:block;position:relative;width:380px;height:68px">
+                          <div class="artifact-button-content">
+                            <div class="artifact-primary-content" id="artifact-labels-video">
+                              <span class="artifact-icon">videocam</span>
+                              <span class="artifact-title">動画解説の生成に失敗しました</span>
+                              <button>再試行</button>
+                              <button>削除</button>
+                            </div>
+                          </div>
+                        </artifact-library-item>`
+                      : ""
               }
 
               ${
@@ -822,6 +846,209 @@ test("NotebookLM Studio viewer return and stage transitions", async (t) => {
         await page.close();
       }
     });
+
+    await t.test(
+      "Issue #362: ページの文字に sync や「作成しています」があっても、動画カードが無く猶予を過ぎていれば作り直す",
+      async () => {
+        const page = await context.newPage();
+        const { paperDir, state } = makeTempState({
+          completed: ["nlm-slides", "nlm-quiz", "nlm-flashcards"],
+          studioStarted: ["nlm-slides", "nlm-video", "nlm-quiz", "nlm-flashcards"],
+          waitingFor: "nlm-video",
+          generationStartedAt: new Date(Date.now() - GENERATION_START_GRACE_MS - 60_000).toISOString(),
+        });
+        try {
+          await mountStudioFixture(page, {
+            hasQuizReady: true,
+            hasFlashcardsReady: true,
+            slidesState: "ready",
+            videoState: "none",
+            noiseText: "sync 作成しています Generating",
+          });
+
+          await assert.rejects(
+            () =>
+              runStudioParallel(page, paperDir, state, [], false, {
+                outputReadyTimeoutMs: 500,
+                kickoffConfirmMs: 300,
+              }),
+            (err: unknown) => {
+              assert.ok(err instanceof GenerationWaitingError);
+              assert.equal(err.stage, "nlm-video");
+              return true;
+            },
+          );
+
+          const kickedOff = await page.evaluate(() => (window as unknown as { __kickedOff: string[] }).__kickedOff);
+          assert.deepEqual(kickedOff, ["video"]);
+          assert.equal(hasStudioStarted(state, "nlm-video"), true);
+        } finally {
+          await page.close();
+          rmSync(paperDir, { recursive: true, force: true });
+        }
+      },
+    );
+
+    await t.test("Issue #362: 猶予内なら動画カードが無くても待つ", async () => {
+      const page = await context.newPage();
+      const { paperDir, state } = makeTempState({
+        completed: ["nlm-slides", "nlm-quiz", "nlm-flashcards"],
+        studioStarted: ["nlm-slides", "nlm-video", "nlm-quiz", "nlm-flashcards"],
+        waitingFor: "nlm-video",
+        generationStartedAt: new Date(Date.now() - 60_000).toISOString(),
+      });
+      try {
+        await mountStudioFixture(page, {
+          hasQuizReady: true,
+          hasFlashcardsReady: true,
+          slidesState: "ready",
+          videoState: "none",
+        });
+
+        await assert.rejects(
+          () =>
+            runStudioParallel(page, paperDir, state, [], false, {
+              outputReadyTimeoutMs: 500,
+              kickoffConfirmMs: 300,
+            }),
+          (err: unknown) => {
+            assert.ok(err instanceof GenerationWaitingError);
+            assert.equal(err.stage, "nlm-video");
+            return true;
+          },
+        );
+
+        const kickedOff = await page.evaluate(() => (window as unknown as { __kickedOff: string[] }).__kickedOff);
+        assert.deepEqual(kickedOff, []);
+        assert.equal(hasStudioStarted(state, "nlm-video"), true);
+      } finally {
+        await page.close();
+        rmSync(paperDir, { recursive: true, force: true });
+      }
+    });
+
+    await t.test("Issue #362: 猶予を過ぎていても生成中の動画カードがあれば待つ", async () => {
+      const page = await context.newPage();
+      const { paperDir, state } = makeTempState({
+        completed: ["nlm-slides", "nlm-quiz", "nlm-flashcards"],
+        studioStarted: ["nlm-slides", "nlm-video", "nlm-quiz", "nlm-flashcards"],
+        waitingFor: "nlm-video",
+        generationStartedAt: new Date(Date.now() - GENERATION_START_GRACE_MS - 60_000).toISOString(),
+      });
+      try {
+        await mountStudioFixture(page, {
+          hasQuizReady: true,
+          hasFlashcardsReady: true,
+          slidesState: "ready",
+          videoState: "generating",
+        });
+
+        await assert.rejects(
+          () =>
+            runStudioParallel(page, paperDir, state, [], false, {
+              outputReadyTimeoutMs: 500,
+              kickoffConfirmMs: 300,
+            }),
+          (err: unknown) => {
+            assert.ok(err instanceof GenerationWaitingError);
+            assert.equal(err.stage, "nlm-video");
+            return true;
+          },
+        );
+
+        const kickedOff = await page.evaluate(() => (window as unknown as { __kickedOff: string[] }).__kickedOff);
+        assert.deepEqual(kickedOff, []);
+        assert.equal(hasStudioStarted(state, "nlm-video"), true);
+      } finally {
+        await page.close();
+        rmSync(paperDir, { recursive: true, force: true });
+      }
+    });
+
+    await t.test("Issue #362: 失敗カード（再試行）があれば猶予内でも待たず作り直す", async () => {
+      const page = await context.newPage();
+      const { paperDir, state } = makeTempState({
+        completed: ["nlm-slides", "nlm-quiz", "nlm-flashcards"],
+        studioStarted: ["nlm-slides", "nlm-video", "nlm-quiz", "nlm-flashcards"],
+        waitingFor: "nlm-video",
+        generationStartedAt: new Date(Date.now() - 60_000).toISOString(),
+      });
+      try {
+        await mountStudioFixture(page, {
+          hasQuizReady: true,
+          hasFlashcardsReady: true,
+          slidesState: "ready",
+          videoState: "failed",
+        });
+        await page.evaluate(() => {
+          const origConfirm = (window as unknown as { confirmGenerate: () => void }).confirmGenerate;
+          (window as unknown as { confirmGenerate: () => void }).confirmGenerate = () => {
+            document.getElementById("card-video")?.remove();
+            origConfirm();
+          };
+        });
+
+        await assert.rejects(
+          () =>
+            runStudioParallel(page, paperDir, state, [], false, {
+              outputReadyTimeoutMs: 500,
+              kickoffConfirmMs: 300,
+            }),
+          (err: unknown) => {
+            assert.ok(err instanceof GenerationWaitingError);
+            assert.equal(err.stage, "nlm-video");
+            return true;
+          },
+        );
+
+        const kickedOff = await page.evaluate(() => (window as unknown as { __kickedOff: string[] }).__kickedOff);
+        assert.deepEqual(kickedOff, ["video"]);
+      } finally {
+        await page.close();
+        rmSync(paperDir, { recursive: true, force: true });
+      }
+    });
+
+    await t.test(
+      "Issue #362: ページの文字に sync や「スライド資料を生成」があっても、スライドカードが無く猶予を過ぎていれば作り直す",
+      async () => {
+        const page = await context.newPage();
+        const { paperDir, state } = makeTempState({
+          completed: ["nlm-video", "nlm-quiz", "nlm-flashcards"],
+          studioStarted: ["nlm-slides", "nlm-video", "nlm-quiz", "nlm-flashcards"],
+          waitingFor: "nlm-slides",
+          generationStartedAt: new Date(Date.now() - GENERATION_START_GRACE_MS - 60_000).toISOString(),
+        });
+        try {
+          await mountStudioFixture(page, {
+            hasQuizReady: true,
+            hasFlashcardsReady: true,
+            slidesState: "none",
+            videoState: "ready",
+            noiseText: "sync スライド資料を生成 作成しています",
+          });
+
+          await assert.rejects(
+            () =>
+              runStudioParallel(page, paperDir, state, [], false, {
+                outputReadyTimeoutMs: 500,
+                kickoffConfirmMs: 300,
+              }),
+            (err: unknown) => {
+              assert.ok(err instanceof GenerationWaitingError);
+              assert.equal(err.stage, "nlm-slides");
+              return true;
+            },
+          );
+
+          const kickedOff = await page.evaluate(() => (window as unknown as { __kickedOff: string[] }).__kickedOff);
+          assert.deepEqual(kickedOff, ["slides"]);
+        } finally {
+          await page.close();
+          rmSync(paperDir, { recursive: true, force: true });
+        }
+      },
+    );
   } finally {
     await browser.close();
   }

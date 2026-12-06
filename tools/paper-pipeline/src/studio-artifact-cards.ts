@@ -3,6 +3,7 @@ import {
   FLASHCARD_CARD,
   STUDIO_RELATIVE_TIME,
   isExplainerVideoCardText,
+  isFailedStudioCardText,
   isSlideDeckCardText,
   isSlideGenerationInProgress,
   isVideoGenerationInProgress,
@@ -19,6 +20,7 @@ export type StudioArtifactCard = {
   kind: StudioCardKind;
   ready: boolean;
   busy: boolean;
+  failed: boolean;
   target: Locator;
   row: Locator;
 };
@@ -62,15 +64,18 @@ export async function studioArtifactCards(page: Page): Promise<StudioArtifactCar
     const text = icon && !raw.startsWith(`${icon} `) ? `${icon} ${raw}` : raw;
     const buttons = row.locator("button.artifact-stretched-button, button[aria-labelledby^='artifact-labels-']");
     const syncIcons = await row.locator("mat-icon, .google-symbols, .material-symbols-outlined").allTextContents().catch(() => []);
-    const busy = syncIcons.some(value => value.trim() === "sync");
+    const hasRetryButton = (await row.getByRole("button", { name: /^(?:再試行|Retry)$/i }).count().catch(() => 0)) > 0;
+    const failed = hasRetryButton || isFailedStudioCardText(raw);
+    const busy = !failed && syncIcons.some(value => value.trim() === "sync");
     const buttonCount = await buttons.count().catch(() => 0);
     const target = buttonCount === 1 ? buttons.first() : row;
-    const ready = (!isModern || buttonCount === 1) && buttonCount < 2 && STUDIO_RELATIVE_TIME.test(raw) && !busy;
+    const ready = !failed && (!isModern || buttonCount === 1) && buttonCount < 2 && STUDIO_RELATIVE_TIME.test(raw) && !busy;
     cards.push({
       text,
       kind,
       ready,
       busy,
+      failed,
       target,
       row,
     });
@@ -86,7 +91,7 @@ function matchesKind(card: StudioArtifactCard, kind: StudioArtifactKind | "video
     return (
       isExplainerVideoCardText(card.text) ||
       isVideoGenerationInProgress(card.text) ||
-      (/動画解説|Video overview|解説動画/i.test(card.text) && card.busy)
+      (/動画解説|Video overview|解説動画/i.test(card.text) && (card.busy || card.failed))
     );
   }
   return (
@@ -95,9 +100,9 @@ function matchesKind(card: StudioArtifactCard, kind: StudioArtifactKind | "video
   );
 }
 
-/** Returns true if a card for the given kind exists, including cards currently generating/syncing. */
+/** Returns true if a non-failed card for the given kind exists, including cards currently generating/syncing. */
 export async function hasStudioArtifact(page: Page, kind: StudioArtifactKind): Promise<boolean> {
-  return (await studioArtifactCards(page)).some(card => matchesKind(card, kind));
+  return (await studioArtifactCards(page)).some(card => matchesKind(card, kind) && !card.failed);
 }
 
 /** Returns true if a card for the given kind exists and is currently syncing/busy. */
@@ -108,14 +113,42 @@ export async function hasBusyStudioArtifact(
   return (await studioArtifactCards(page)).some(card => matchesKind(card, kind) && card.busy);
 }
 
-/** Returns true if a card for the given kind exists and is still generating (syncing or undated). */
+/** Returns true if a non-failed card for the given kind exists and is still generating (syncing or undated). */
 export async function hasInProgressStudioArtifact(
   page: Page,
   kind: StudioArtifactKind | "video",
 ): Promise<boolean> {
   return (await studioArtifactCards(page)).some(
-    card => matchesKind(card, kind) && (card.busy || !card.ready),
+    card => matchesKind(card, kind) && !card.failed && (card.busy || !card.ready),
   );
+}
+
+/** Returns true if a failed card for the given kind exists (e.g. showing a Retry button). */
+export async function hasFailedStudioArtifact(
+  page: Page,
+  kind: StudioArtifactKind | "video",
+): Promise<boolean> {
+  return (await studioArtifactCards(page)).some(card => matchesKind(card, kind) && card.failed);
+}
+
+/** Returns short text summaries for in-progress cards of the given kind (for diagnostic logging). */
+export async function inProgressStudioArtifactSummaries(
+  page: Page,
+  kind: StudioArtifactKind | "video",
+): Promise<string[]> {
+  return (await studioArtifactCards(page))
+    .filter(card => matchesKind(card, kind) && !card.failed && (card.busy || !card.ready))
+    .map(card => card.text.slice(0, 80));
+}
+
+/** Returns short text summaries for failed cards of the given kind (for diagnostic logging). */
+export async function failedStudioArtifactSummaries(
+  page: Page,
+  kind: StudioArtifactKind | "video",
+): Promise<string[]> {
+  return (await studioArtifactCards(page))
+    .filter(card => matchesKind(card, kind) && card.failed)
+    .map(card => card.text.slice(0, 80));
 }
 
 /** Returns true if a card for the given kind exists and is completed and ready to open. */

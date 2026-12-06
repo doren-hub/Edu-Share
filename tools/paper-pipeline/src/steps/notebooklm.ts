@@ -7,10 +7,13 @@ import { setSourcePdf } from "../source-upload.ts";
 import { log, warn } from "../log.ts";
 import { isTargetClosedError } from "../browser.ts";
 import {
+  failedStudioArtifactSummaries,
   hasBusyStudioArtifact,
+  hasFailedStudioArtifact,
   hasInProgressStudioArtifact,
   hasReadyStudioArtifact,
   hasStudioArtifact,
+  inProgressStudioArtifactSummaries,
   openStudioArtifact,
   studioArtifactCards,
   type StudioArtifactKind,
@@ -41,7 +44,6 @@ import {
   STUDIO_RELATIVE_TIME,
   formatVideoScan,
   isChatCustomizeLabel,
-  isSlideGenerationInProgress,
   isSlideReadyNotificationText,
   isStudioArtifactViewerText,
   isStudioGenerateLabel,
@@ -1263,7 +1265,7 @@ async function generateStudioItem(
     }
   }
   if (opts.stage === "nlm-slides") {
-    const cards = await studioCardTexts(page);
+    const cards = await studioCardTexts(page, false);
     if (!shouldKickoffSlides(cards)) {
       log("既存のスライドがあるので生成は押しません");
       await dismissStudioCustomize(page);
@@ -1411,7 +1413,7 @@ async function studioHasVideoOutput(page: Page): Promise<boolean> {
   return page.getByText(/\b\d{1,2}:\d{2}\b/).first().isVisible({ timeout: 0 }).catch(() => false);
 }
 
-async function studioCardTexts(page: Page): Promise<string[]> {
+async function studioCardTexts(page: Page, includeBody = true): Promise<string[]> {
   await dismissStudioViewer(page);
   await expandNotebookPanels(page);
   if (await studioArtifactViewerOpen(page)) return [];
@@ -1437,9 +1439,11 @@ async function studioCardTexts(page: Page): Promise<string[]> {
     add(await card.innerText({ timeout: 2_000 }).catch(() => ""));
     add(await durations.nth(i).innerText({ timeout: 1_000 }).catch(() => ""));
   }
-  const body = await notebookBody(page);
-  // Bypass add's whitespace normalization to preserve panel boundaries for the fallback.
-  if (!isStudioArtifactViewerText(body) && body.trim()) rows.push(body);
+  if (includeBody) {
+    const body = await notebookBody(page);
+    // Bypass add's whitespace normalization to preserve panel boundaries for the fallback.
+    if (!isStudioArtifactViewerText(body) && body.trim()) rows.push(body);
+  }
   return rows;
 }
 
@@ -2336,22 +2340,31 @@ async function unmarkStaleStudioStarts(
     return;
   }
   const body = await notebookBody(page);
-  if (generationStartIsRecent(state)) {
-    log("生成開始から間もないので、出力カードがまだ無くてもやり直ししません");
+  const busySlidesSummaries = await inProgressStudioArtifactSummaries(page, "slides");
+  const busyVideoSummaries = await inProgressStudioArtifactSummaries(page, "video");
+  const failedSlidesSummaries = await failedStudioArtifactSummaries(page, "slides");
+  const failedVideoSummaries = await failedStudioArtifactSummaries(page, "video");
+  const busySlides = busySlidesSummaries.length > 0;
+  const busyVideo = busyVideoSummaries.length > 0;
+  const failedSlides = failedSlidesSummaries.length > 0;
+  const failedVideo = failedVideoSummaries.length > 0;
+  const startRecent = generationStartIsRecent(state);
+  if (startRecent && !failedSlides && !failedVideo) {
+    log("生成開始から間もないので、出力カードがまだ無くてもやり直ししません（理由: 生成開始猶予内）");
     return;
   }
-  const busySlides = await hasInProgressStudioArtifact(page, "slides");
-  const busyVideo = await hasInProgressStudioArtifact(page, "video");
-  const anyGenerating =
-    textLooksLikeGenerating(body) ||
-    busySlides ||
-    busyVideo ||
-    isSlideGenerationInProgress(body) ||
-    isVideoGenerationInProgress(body);
-  if (anyGenerating) {
-    log("Studio に生成中表示がありますが開始から時間が経っているので、出力の有無で判断します");
+  if (failedSlides || failedVideo) {
+    log(
+      `Studio 失敗カードを検出したため待機を打ち切ります: ${[...failedSlidesSummaries, ...failedVideoSummaries].join(" | ")}`,
+    );
   }
-  if (studioOutputScanIncomplete(body) && !busySlides && !busyVideo) {
+  const anyGenerating = busySlides || busyVideo;
+  if (anyGenerating) {
+    log(
+      `Studio 生成中カード検出: ${[...busySlidesSummaries, ...busyVideoSummaries].join(" | ")}`,
+    );
+  }
+  if (studioOutputScanIncomplete(body) && !busySlides && !busyVideo && !failedSlides && !failedVideo) {
     const decision = decideIncompleteStudioScan({
       generationStartedAt: state.generationStartedAt,
       generating: anyGenerating,
@@ -2372,30 +2385,32 @@ async function unmarkStaleStudioStarts(
     }
     log("Studio 出力カードが長時間無いので開始記録を捨ててやり直します");
   }
-  if (hasStudioStarted(state, "nlm-slides") && !isCompleted(state, "nlm-slides")) {
-    const slideCards = await studioCardTexts(page);
+  if (hasStudioStarted(state, "nlm-slides") && !isCompleted(state, "nlm-slides") && (!startRecent || failedSlides)) {
     const hasSlideCard =
       busySlides ||
+      (await hasReadyStudioArtifact(page, "slides")) ||
       (await studioHasCardMatching(page, "slides")) ||
-      !shouldKickoffSlides(slideCards) ||
-      isSlideReadyNotificationText(body) ||
-      isSlideGenerationInProgress(body);
+      isSlideReadyNotificationText(body);
     if (!hasSlideCard) {
-      log("nlm-slides は開始記録があるが出力も生成中もないので、やり直しします");
+      log(
+        failedSlides
+          ? "nlm-slides は失敗カード（再試行）があるため、やり直しします"
+          : "nlm-slides は開始記録があるが出力も生成中もないので、やり直しします",
+      );
       unmarkStudioStarted(state, "nlm-slides");
       if (state.waitingFor === "nlm-slides") state.waitingFor = "";
       saveState(state);
     }
   }
-  if (hasStudioStarted(state, "nlm-video") && !isCompleted(state, "nlm-video")) {
+  if (hasStudioStarted(state, "nlm-video") && !isCompleted(state, "nlm-video") && (!startRecent || failedVideo)) {
     const scan = await scanPageVideoOutputs(page);
-    const hasVideoProgress =
-      scan.explainerCount + scan.shortCount > 0 ||
-      busyVideo ||
-      isVideoGenerationInProgress(body) ||
-      textLooksLikeGenerating(body);
+    const hasVideoProgress = scan.explainerCount + scan.shortCount > 0 || busyVideo;
     if (!hasVideoProgress) {
-      log("nlm-video は開始記録があるが出力も生成中もないので、やり直しします");
+      log(
+        failedVideo
+          ? "nlm-video は失敗カード（再試行）があるため、やり直しします"
+          : "nlm-video は開始記録があるが出力も生成中もないので、やり直しします",
+      );
       unmarkStudioStarted(state, "nlm-video");
       state.kickoffRetryAt = "";
       if (state.waitingFor === "nlm-video") state.waitingFor = "";
@@ -2663,7 +2678,7 @@ export async function runStudioParallel(
   if (want("nlm-slides") && !isCompleted(state, "nlm-slides")) {
     await returnToStudioList(page);
     const body = await notebookBody(page);
-    const slideCards = await studioCardTexts(page);
+    const slideCards = await studioCardTexts(page, false);
     const hasSlides =
       (await studioHasCardMatching(page, "slides")) ||
       !shouldKickoffSlides(slideCards) ||
@@ -2689,7 +2704,8 @@ export async function runStudioParallel(
     const cooldown = Date.parse(state.kickoffRetryAt || "") || 0;
     const body = await notebookBody(page);
     const viewerOpen = await studioArtifactViewerOpen(page);
-    const busyVideo = await hasInProgressStudioArtifact(page, "video");
+    const busyVideoSummaries = await inProgressStudioArtifactSummaries(page, "video");
+    const busyVideo = busyVideoSummaries.length > 0;
     if (
       state.kickoffRetryStage === "nlm-video" &&
       cooldown > Date.now() &&
@@ -2703,19 +2719,29 @@ export async function runStudioParallel(
     } else {
       videoScan = await scanPageVideoOutputs(page);
       if (!shouldKickoffVideo(videoScan) || busyVideo) {
+        if (busyVideo) {
+          log(`nlm-video 生成中カード検出: ${busyVideoSummaries.join(" | ")}`);
+        }
         markStudioStarted(state, "nlm-video");
       } else if (hasStudioStarted(state, "nlm-video")) {
-        const generating =
-          textLooksLikeGenerating(body) || isVideoGenerationInProgress(body) || busyVideo;
-        if (
-          generating ||
-          viewerOpen ||
-          studioOutputScanIncomplete(body) ||
-          generationStartIsRecent(state)
-        ) {
-          log("nlm-video の出力カードはまだ無いが生成中・確認待ちなので、開始は維持します");
+        const failedVideo = await hasFailedStudioArtifact(page, "video");
+        const waitReason = failedVideo
+          ? ""
+          : viewerOpen
+            ? "成果物ビューア表示中"
+            : studioOutputScanIncomplete(body)
+              ? "Studio 出力未読込"
+              : generationStartIsRecent(state)
+                ? "生成開始猶予内"
+                : "";
+        if (waitReason) {
+          log(`nlm-video の出力カードはまだ無いが生成中・確認待ちなので、開始は維持します（理由: ${waitReason}）`);
         } else {
-          log("nlm-video は開始記録があるが出力カードが無いので、生成をやり直します");
+          log(
+            failedVideo
+              ? "nlm-video は失敗カード（再試行）があるため、生成をやり直します"
+              : "nlm-video は開始記録があるが出力カードが無いので、生成をやり直します",
+          );
           unmarkStudioStarted(state, "nlm-video");
           await kick(
             "nlm-video",
@@ -2785,10 +2811,15 @@ export async function runStudioParallel(
       throw new GenerationWaitingError(waitingStage ?? unstarted);
     }
     const body = await notebookBody(page).catch(() => "");
+    const anyCardInProgress =
+      (await hasInProgressStudioArtifact(page, "slides")) ||
+      (await hasInProgressStudioArtifact(page, "video")) ||
+      (await hasInProgressStudioArtifact(page, "quiz")) ||
+      (await hasInProgressStudioArtifact(page, "flashcards"));
     if (
       (await studioArtifactViewerOpen(page)) ||
       studioOutputScanIncomplete(body) ||
-      textLooksLikeGenerating(body) ||
+      anyCardInProgress ||
       Boolean(waitingStage)
     ) {
       log("Studio 出力カードまたは他教材の生成待ちなので、この論文は後回しにします");
