@@ -268,14 +268,20 @@ const cases: Case[] = [
         },
       }),
     },
-    {
-      name: `material/${kind} DELETE`, path: `../app/api/tests/[id]/material/${kind}/route.ts`, method: "DELETE",
-      params: { id: TEST_ID }, rows: (o) => ({ tests: testRow(o) }), request: json({}),
-      ownerWrites: ["update:tests", "r2:delete"],
-      expectedConditions: [
-        { table: "tests", op: "update", method: "eq", args: ["id", TEST_ID] },
-      ],
-    },
+    ...([null, `${OWNER}/${TEST_ID}-notebooklm-${kind}-existing.${kind === "slide" ? "pdf" : "mp4"}`] as const).map((oldPath): Case => {
+      const column = kind === "slide" ? "notebooklm_slide_pdf_storage_path" : "notebooklm_video_mp4_storage_path";
+      return {
+        name: `material/${kind} DELETE（${oldPath === null ? "未登録" : "登録済み"}）`,
+        path: `../app/api/tests/[id]/material/${kind}/route.ts`, method: "DELETE",
+        params: { id: TEST_ID }, rows: (o) => ({ tests: { ...testRow(o), [column]: oldPath } }), request: json({}),
+        ownerWrites: ["update:tests", "r2:delete"],
+        expectedConditions: [
+          { table: "tests", op: "update", method: "eq", args: ["id", TEST_ID] },
+          { table: "tests", op: "update", method: "eq", args: ["uploaded_by", OWNER] },
+          { table: "tests", op: "update", method: oldPath === null ? "is" : "eq", args: [column, oldPath] },
+        ],
+      };
+    }),
   ]),
   {
     name: "tests summarize", path: "../app/api/tests/[id]/summarize/route.ts", method: "POST",
