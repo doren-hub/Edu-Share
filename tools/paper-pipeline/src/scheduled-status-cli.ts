@@ -29,6 +29,7 @@ function readReport(path: string): RunReport | undefined {
     failed: failed as number,
     gave_up: gave_up as number,
     inbox_count: inbox_count as number,
+    given_up_count: isCount(value.given_up_count) ? value.given_up_count : undefined,
     stop: parseServiceStop(value.stop),
     crashed: value.crashed === true ? true : undefined,
   };

@@ -15,9 +15,10 @@ macOS の launchd を使って `paper-pipeline` を定期実行（例: 1 時間�
 2. **定期実行の判定（`npm run scheduled-decide`）**
    - **プロセス確認**: パイプラインの Node プロセス（`orchestrate`, `cli`, `fill-inbox-cli`）または専用プロファイル（`.chrome-profile` / `CHROME_USER_DATA_DIR`）の Chrome が実行中かを調べ、動いていればスキップ（終了コード 10）。専用プロファイルは同時に 1 つしか開けません。
    - **利用枠確認**: `src/notebook-quota.ts` により taskdesk または利用量ボードの利用量データを確認します。短期枠がしきい値（既定 85% 超、`NOTEBOOK_SHORT_STOP_PERCENT`）または週枠の上限（既定 100%、`NOTEBOOK_WEEKLY_STOP_PERCENT`）に達している場合は一時停止スキップ（終了コード 11: `EXIT_QUOTA`）。利用量データが読めない場合も安全側に倒してスキップ（終了コード 12: `EXIT_QUOTA_UNAVAILABLE`）。
-   - **inbox 件数確認**: inbox 内の未処理 PDF 件数を確認します。inbox が未設定または読み込めない場合も安全側に倒してスキップ（終了コード 13）。
+   - **inbox 件数確認**: inbox 内の PDF のうち、打ち切り済み（`state.json` の `giveUp`）を除いた処理可能な論文の件数を確認します。inbox が未設定または読み込めない場合も安全側に倒してスキップ（終了コード 13）。
 3. **inbox の未処理論文補充**
-   - inbox 内の未処理論文数が設定値（既定 5 件、環境変数 `INBOX_MIN_PAPERS`）より少なければ、`npm run fill-inbox` を実行してライブラリから未処理論文を補充します。
+   - inbox 内の処理可能な論文数が設定値（既定 5 件、環境変数 `INBOX_MIN_PAPERS`）より少なければ、`npm run fill-inbox` を実行してライブラリから未処理論文を補充します。
+   - 補充しても処理できる論文が増えず、inbox にある論文がすべて打ち切り済みのときは、状態ファイルを `stopped`（`all_given_up`）として通知し、空回りを知らせます。再開する場合は `--retry-given-up` を付けて実行してください。
    - macOS のアクセス権限不足（`EPERM`、`-1743`）により補充元を読み込めない場合、`fill-inbox` は終了コード 17 で終了し、スクリプトは警告を出します。inbox が空で補充もできなかった回は、何もしないまま正常終了（終了コード 0）で空回りするのを防ぐため、パイプラインを実行せずその終了コード（権限エラー時は 17、その他失敗時はその終了コード）で安全に処理を終了します。既定の動作や既存の終了コード（11、12、15、16）の意味は変わりません。
 4. **パイプラインの実行**
    - `npm start -- --headless --exit-on-quota` を実行します。
@@ -48,7 +49,7 @@ macOS の launchd を使って `paper-pipeline` を定期実行（例: 1 時間�
 `reason` の値は次のとおりです。
 
 - `completed`、`inbox_empty`、`pending`、`dry_run`、`already_running`、`awaiting_first_run`
-- `login_required`、`scispace_folder_unavailable`、`edushare_unreachable`、`quota`、`no_progress`、`crashed`、`interrupted`、`not_running`
+- `login_required`、`scispace_folder_unavailable`、`edushare_unreachable`、`quota`、`all_given_up`、`no_progress`、`crashed`、`interrupted`、`not_running`
 - `quota_unavailable`、`inbox_error`、`process_check_error`、`fill_permission`
 
 macOS では停止時と `ok` に回復した時に、停止 1 件につきそれぞれ 1 回通知します。通知の送信手段が使えない場合は定期実行ログに残します。状態ファイルには論文やフォルダの URL、認証情報、サービス上のアカウント名を含めません。

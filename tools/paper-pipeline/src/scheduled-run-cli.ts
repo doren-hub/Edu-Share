@@ -42,6 +42,10 @@ async function main(): Promise<void> {
     (parsed.inbox || process.env.PAPER_INBOX_DIR || "").trim(),
     PACKAGE_ROOT,
   );
+  const workDir = resolvePathMaybe(
+    (parsed.work || process.env.PAPER_WORK_DIR || "").trim(),
+    PACKAGE_ROOT,
+  );
   const chromeUserDataDir = resolvePathMaybe(
     (process.env.CHROME_USER_DATA_DIR ?? ".chrome-profile").trim(),
     PACKAGE_ROOT,
@@ -53,6 +57,7 @@ async function main(): Promise<void> {
   const decision = await decideScheduledRun(processes, cfg, inboxDir, {
     minInbox,
     chromeUserDataDir,
+    workDir,
   });
 
   if (isJson) {
@@ -62,6 +67,8 @@ async function main(): Promise<void> {
       console.log(`ACTION=run`);
       console.log(`NEEDS_FILL=${decision.fillInbox ? "true" : "false"}`);
       console.log(`INBOX_COUNT=${decision.inboxCount}`);
+      console.log(`TOTAL_INBOX_COUNT=${decision.totalInboxCount}`);
+      console.log(`GIVEN_UP_COUNT=${decision.givenUpCount}`);
       console.log(`MIN_INBOX=${decision.minInbox}`);
       console.log(`EXIT_CODE=0`);
       console.log(`DETAIL=${decision.quotaMessage.replace(/[\r\n]+/g, " ")}`);
@@ -75,7 +82,7 @@ async function main(): Promise<void> {
     if (decision.action === "run") {
       log(`[実行判定] ${decision.quotaMessage}`);
       log(
-        `[実行判定] inbox 未処理: ${decision.inboxCount} 件 (しきい値: ${decision.minInbox} 件) -> 補充: ${
+        `[実行判定] inbox 未処理: 処理可能 ${decision.inboxCount} 件 / 打ち切り済み ${decision.givenUpCount} 件 / 合計 ${decision.totalInboxCount} 件 (しきい値: ${decision.minInbox} 件) -> 補充: ${
           decision.fillInbox ? "必要" : "不要"
         }`,
       );

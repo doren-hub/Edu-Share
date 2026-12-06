@@ -1,5 +1,9 @@
 import { execSync } from "node:child_process";
 import { readdirSync } from "node:fs";
+import { join } from "node:path";
+import { prepareGivenUp } from "./give-up.ts";
+import { sanitizeDirName } from "./inbox.ts";
+import { fileStem } from "./match.ts";
 import {
   EXIT_QUOTA,
   EXIT_QUOTA_UNAVAILABLE,
@@ -9,6 +13,7 @@ import {
   checkNotebookQuotaStatus,
   type QuotaCheckDeps,
 } from "./quota-check.ts";
+import { emptyState, loadState } from "./state.ts";
 
 import { EXIT_LOGIN_REQUIRED } from "./human.ts";
 
@@ -59,12 +64,26 @@ export function isPipelineOrChromeRunning(
 }
 
 export type InboxCountResult =
-  | { ok: true; count: number }
+  | { ok: true; count: number; totalCount: number; givenUpCount: number }
   | { ok: false; error: string };
+
+export type GivenUpChecker = (paperDir: string, filename: string, inboxPdfPath: string) => boolean;
+
+function defaultIsGivenUp(paperDir: string, filename: string, inboxPdfPath: string): boolean {
+  const state = loadState(
+    paperDir,
+    emptyState({ filename, inboxPdfPath, paperDir }),
+  );
+  return prepareGivenUp(state, false);
+}
 
 export function countInboxPdfs(
   inboxDir: string,
   readDir: (path: string) => string[] = (p) => readdirSync(p),
+  options: {
+    workDir?: string;
+    isGivenUp?: GivenUpChecker;
+  } = {},
 ): InboxCountResult {
   const dir = inboxDir.trim();
   if (!dir) {
@@ -75,10 +94,33 @@ export function countInboxPdfs(
   }
   try {
     const files = readDir(dir);
-    const count = files.filter(
+    const pdfs = files.filter(
       (n) => n.toLowerCase().endsWith(".pdf") && !n.startsWith("."),
-    ).length;
-    return { ok: true, count };
+    );
+    const totalCount = pdfs.length;
+    const workDir = options.workDir?.trim() ?? "";
+    const checkGivenUp = options.isGivenUp ?? (workDir ? defaultIsGivenUp : undefined);
+    let givenUpCount = 0;
+    if (checkGivenUp) {
+      for (const filename of pdfs) {
+        const stem = sanitizeDirName(fileStem(filename));
+        const paperDir = workDir ? join(workDir, stem) : "";
+        const inboxPdfPath = join(dir, filename);
+        try {
+          if (checkGivenUp(paperDir, filename, inboxPdfPath)) {
+            givenUpCount += 1;
+          }
+        } catch {
+          // 状態確認に失敗した場合は安全側（処理可能）として数える
+        }
+      }
+    }
+    return {
+      ok: true,
+      count: totalCount - givenUpCount,
+      totalCount,
+      givenUpCount,
+    };
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     return {
@@ -158,6 +200,8 @@ export type ScheduledRunDecision =
       action: "run";
       fillInbox: boolean;
       inboxCount: number;
+      totalInboxCount: number;
+      givenUpCount: number;
       minInbox: number;
       quotaMessage: string;
       exitCode: 0;
@@ -170,7 +214,9 @@ export async function decideScheduledRun(
   options: {
     minInbox?: number;
     chromeUserDataDir?: string;
+    workDir?: string;
     readDir?: (path: string) => string[];
+    isGivenUp?: GivenUpChecker;
   } = {},
   deps: QuotaCheckDeps = {},
 ): Promise<ScheduledRunDecision> {
@@ -227,7 +273,10 @@ export async function decideScheduledRun(
   }
 
   // 3. inbox 論文数の確認と補充判定
-  const inboxResult = countInboxPdfs(inboxDir, options.readDir);
+  const inboxResult = countInboxPdfs(inboxDir, options.readDir, {
+    workDir: options.workDir,
+    isGivenUp: options.isGivenUp,
+  });
   if (!inboxResult.ok) {
     return {
       action: "skip",
@@ -243,6 +292,8 @@ export async function decideScheduledRun(
     action: "run",
     fillInbox: needsFill,
     inboxCount: inboxResult.count,
+    totalInboxCount: inboxResult.totalCount,
+    givenUpCount: inboxResult.givenUpCount,
     minInbox,
     quotaMessage: quota.message,
     exitCode: 0,

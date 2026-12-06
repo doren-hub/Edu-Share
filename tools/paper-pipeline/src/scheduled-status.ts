@@ -24,6 +24,7 @@ const details = {
   inbox_error: ["inbox を読み込めません", "inbox の設定とアクセス権を確認してください"],
   process_check_error: ["実行中のプロセスを確認できません", "定期実行のログを確認してください"],
   fill_permission: ["inbox の補充元を読み込めません", "macOS で補充元へのアクセスを許可してください"],
+  all_given_up: ["inbox の論文がすべて打ち切り済みです", "打ち切り済みの論文を確認し、再開する場合は --retry-given-up を付けて実行してください"],
   no_progress: ["論文の完了がない回が続いています", "定期実行のログを確認してください"],
   crashed: ["定期実行中にエラーが発生しました", "定期実行のログを確認してください"],
   interrupted: ["定期実行が中断されました", "中断の原因を確認し、次回の実行を確認してください"],
@@ -33,7 +34,7 @@ const details = {
 type Reason = keyof typeof details;
 type Result = "ok" | "idle" | "skipped" | "stopped";
 type Counts = Pick<RunReport, "completed" | "failed" | "gave_up" | "inbox_count">;
-type Outcome = { result: Result; reason: Reason; service?: LoginService | null };
+type Outcome = { result: Result; reason: Reason; service?: LoginService | null; givenUpCount?: number };
 
 export interface ScheduledStatus extends Counts {
   schema_version: 1;
@@ -88,6 +89,9 @@ function classifyRun(run: RunFinish, streak: number, threshold: number): Outcome
   if (code === 1 && report.failed + report.gave_up === 0) return stopped("crashed");
   if (streak >= threshold && report.inbox_count > 0) return stopped("no_progress");
   if (report.inbox_count > 0) return { result: "idle", reason: "pending" };
+  if ((report.given_up_count ?? 0) > 0) {
+    return { result: "stopped", reason: "all_given_up", givenUpCount: report.given_up_count };
+  }
   return { result: "idle", reason: "inbox_empty" };
 }
 
@@ -103,6 +107,9 @@ function applyOutcome(
     const displayName = service === "EduShare" ? "Edu Share" : service;
     message = `${displayName} のログインまたは追加確認が必要です`;
     nextAction = `${displayName} にログインするか、Chrome で追加確認を完了してください`;
+  } else if (reason === "all_given_up" && outcome.givenUpCount && outcome.givenUpCount > 0) {
+    message = `inbox の論文 ${outcome.givenUpCount} 本がすべて打ち切り済みです`;
+    nextAction = `打ち切り済みの ${outcome.givenUpCount} 本を確認し、再開する場合は --retry-given-up を付けて実行してください`;
   }
   // A pause, an empty inbox, or a skipped run does not establish recovery.
   let incidentId = result === "ok" ? null : previous?.incident_id ?? null;

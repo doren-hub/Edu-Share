@@ -33,6 +33,7 @@ export interface RunReport {
   failed: number;
   gave_up: number;
   inbox_count: number;
+  given_up_count?: number;
   stop?: ServiceStop;
   crashed?: true;
 }
