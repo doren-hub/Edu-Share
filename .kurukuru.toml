@@ -27,3 +27,6 @@ args = "--approve-for-me -c sandbox_workspace_write.network_access=true --add-di
 
 [review]
 read_only = true
+# 実装役を Claude のサブスク枠（claude 実行役、Sonnet）で回すための例外。
+# レビュー役も Claude（Opus）なので、同じ仕組みの組み合わせを明示的に認める（主人の判断、2026-12-13）。
+allow_same_engine = true
