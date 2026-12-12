@@ -232,6 +232,23 @@ test("Studio artifact fixture: kinds, ready state and covered title buttons", as
       assert.equal(await hasStudioArtifact(page, "slides"), false);
       assert.equal(await hasReadyStudioArtifact(page, "slides"), false);
     });
+    await t.test("Issue #365: cards_stack / slides icons; unknown icon stays other", async () => {
+      await page.setContent(`${row("a", "cards_stack", "未読 ○○ フラッシュカード", "8 分前")}`);
+      let cards = await studioArtifactCards(page);
+      assert.equal(cards[0].kind, "flashcards");
+      assert.equal(cards[0].ready, true);
+      assert.equal(await hasReadyStudioArtifact(page, "flashcards"), true);
+
+      await page.setContent(`${row("b", "slides", "未読 ○○", "4 分前")}`);
+      cards = await studioArtifactCards(page);
+      assert.equal(cards[0].kind, "slides");
+      assert.equal(cards[0].ready, true);
+
+      // 未知のアイコンは other のまま（警告のみ）
+      await page.setContent(`${row("d", "future_icon", "○○", "8 分前")}`);
+      cards = await studioArtifactCards(page);
+      assert.equal(cards[0].kind, "other");
+    });
   } finally {
     await browser.close();
   }

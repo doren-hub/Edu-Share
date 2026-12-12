@@ -6,6 +6,7 @@ import {
   STUDIO_RELATIVE_TIME,
   detectStudioCardKind,
   extractStudioIcon,
+  studioKindFromIcon,
   hasSlideDeckInStudioText,
   studioText,
   formatVideoScan,
@@ -420,6 +421,22 @@ test("isSlideGenerationInProgress / isVideoGenerationInProgress: 生成中カー
     isVideoGenerationInProgress("videocam 解説動画 6:10 · 解説 · 1 件のソース · 5 分前"),
     false,
   );
+});
+
+test("Issue #365: cards_stack は単語帳、slides はスライド。既存アイコンは変わらない", () => {
+  assert.equal(studioKindFromIcon("cards_stack"), "flashcards");
+  assert.equal(studioKindFromIcon("slides"), "slides");
+  assert.equal(studioKindFromIcon("copy"), "flashcards");
+  assert.equal(studioKindFromIcon("cards_star"), "flashcards");
+  assert.equal(studioKindFromIcon("tablet"), "slides");
+  assert.equal(studioKindFromIcon("future_icon"), null);
+  const flash = "cards_stack 未読 ○○ フラッシュカード 1 件のソース · 8 分前";
+  const slides = "slides 未読 ○○ 1 件のソース · 4 分前";
+  assert.equal(extractStudioIcon(flash), "cards_stack");
+  assert.equal(detectStudioCardKind(flash), "flashcards");
+  assert.equal(STUDIO_RELATIVE_TIME.test(flash), true);
+  assert.equal(detectStudioCardKind(slides), "slides");
+  assert.equal(STUDIO_RELATIVE_TIME.test(slides), true);
 });
 
 test("Issue #129: Material アイコン名による種類判定と未読付きカードの認識", () => {

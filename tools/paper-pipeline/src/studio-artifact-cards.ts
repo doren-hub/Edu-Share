@@ -1,4 +1,5 @@
 import type { Locator, Page } from "playwright";
+import { warn } from "./log.ts";
 import {
   FLASHCARD_CARD,
   STUDIO_RELATIVE_TIME,
@@ -25,6 +26,8 @@ export type StudioArtifactCard = {
   row: Locator;
 };
 
+const warnedUnknownIcons = new Set<string>();
+
 /** Scope every lookup to an artifact row: source rows and creation tiles are not outputs. */
 export async function studioArtifactCards(page: Page): Promise<StudioArtifactCard[]> {
   const modern = page.locator("artifact-library-item");
@@ -45,7 +48,15 @@ export async function studioArtifactCards(page: Page): Promise<StudioArtifactCar
     const iconTexts = await row.locator(".artifact-icon, mat-icon, .google-symbols, .material-symbols-outlined")
       .allTextContents().catch(() => []);
     let icon = iconTexts.map(value => value.trim().toLowerCase()).find(Boolean) ?? "";
-    let kind: StudioCardKind = icon ? (studioKindFromIcon(icon) ?? "other") : null;
+    let kind: StudioCardKind = icon ? studioKindFromIcon(icon) : null;
+    if (icon && kind === null) {
+      // 任意題名の誤判定を避けるため other のままにするが、取りこぼしに気づけるよう警告を出す（#365）。
+      kind = "other";
+      if (!warnedUnknownIcons.has(icon)) {
+        warnedUnknownIcons.add(icon);
+        warn(`Studio カードの未知のアイコン名「${icon}」を other として扱います: ${raw.slice(0, 60)}`);
+      }
+    }
 
     // If still not determined, extract leading icon from card text (e.g. "copy 未読 ...", "未読 copy ...")
     if (kind === null) {
