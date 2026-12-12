@@ -10,8 +10,8 @@ export const FLASHCARD_CARD = /フラッシュ|単語帳|暗記カード|単語�
 /** Material icon identity takes precedence over an arbitrary generated title. */
 export function studioKindFromIcon(icon: string): "quiz" | "flashcards" | "slides" | "video" | "other" | null {
   if (icon === "quiz") return "quiz";
-  if (["copy", "cards_star", "flashcards"].includes(icon)) return "flashcards";
-  if (icon === "tablet") return "slides";
+  if (["copy", "cards_star", "cards_stack", "flashcards"].includes(icon)) return "flashcards";
+  if (["tablet", "slides"].includes(icon)) return "slides";
   if (["videocam", "subscriptions"].includes(icon)) return "video";
   if (["audio_spark", "flowchart", "stacked_bar_chart", "format_list_bulleted", "auto_tab_group", "sticky_note", "add", "add_2", "sync"].includes(icon)) return "other";
   return null;
