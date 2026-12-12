@@ -77,7 +77,58 @@ export type PaperState = {
   sciTitleFallback?: string;
   /** 再試行対象として記録済みの失敗カード数（古い失敗カードで無限再生成しないため） */
   studioFailedCount?: Partial<Record<StudioStageId, number>>;
+  /** NotebookLM が動画の生成を断った（ソース側の拒否）と判断した印。あると nlm-video を必要な段階から外す */
+  videoUnavailable?: { at: string; reason: string };
+  /** 動画の拒否カードを確認した数（一時的な失敗は数えない） */
+  videoRefusalCount?: number;
 };
+
+/** 動画の拒否が何回続いたら動画なしにするか */
+export const VIDEO_REFUSAL_LIMIT = 2;
+
+export const VIDEO_UNAVAILABLE_REASON =
+  "NotebookLM が動画解説の生成を断りました（動画解説を生成できませんでした。新しいソースを試してください）";
+
+/** 動画の拒否を記録する。上限に達して動画なしになったら true */
+export function noteVideoRefusal(
+  state: PaperState,
+  observedCards: number,
+  now: Date = new Date(),
+): boolean {
+  if (state.videoUnavailable) return true;
+  const count = Math.max(state.videoRefusalCount ?? 0, Math.floor(observedCards));
+  state.videoRefusalCount = count;
+  if (count >= VIDEO_REFUSAL_LIMIT) {
+    state.videoUnavailable = { at: now.toISOString(), reason: VIDEO_UNAVAILABLE_REASON };
+    state.kickoffRetryAt = "";
+    state.kickoffRetryStage = "";
+    state.studioStarted = (state.studioStarted ?? []).filter((s) => s !== "nlm-video");
+    if (state.waitingFor === "nlm-video") {
+      state.waitingFor = "";
+      if (!waitingStudioStage(state)) state.generationStartedAt = "";
+    }
+    state.lastError = "";
+  }
+  saveState(state);
+  return Boolean(state.videoUnavailable);
+}
+
+/** 動画が作れない論文では nlm-video を飛ばす段階に加える */
+export function effectiveStudioSkip(
+  state: Pick<PaperState, "videoUnavailable">,
+  skip: readonly StudioStageId[] = [],
+): readonly StudioStageId[] {
+  if (!state.videoUnavailable || skip.includes("nlm-video")) return skip;
+  return [...skip, "nlm-video"];
+}
+
+/** この論文で扱う Studio 段階（動画が作れない論文では動画を除く） */
+export function effectiveStudioSelected(
+  state: Pick<PaperState, "videoUnavailable">,
+  selected: readonly StudioStageId[],
+): StudioStageId[] {
+  return selected.filter((s) => !(s === "nlm-video" && state.videoUnavailable));
+}
 
 export function emptyState(partial: Pick<PaperState, "filename" | "inboxPdfPath" | "paperDir">): PaperState {
   return {
@@ -163,6 +214,14 @@ export function loadState(paperDir: string, fallback: PaperState): PaperState {
               ),
             )
           : undefined,
+      videoUnavailable:
+        parsed.videoUnavailable &&
+        typeof parsed.videoUnavailable === "object" &&
+        typeof parsed.videoUnavailable.at === "string" &&
+        typeof parsed.videoUnavailable.reason === "string"
+          ? { at: parsed.videoUnavailable.at, reason: parsed.videoUnavailable.reason }
+          : undefined,
+      videoRefusalCount: Math.max(0, Math.floor(Number(parsed.videoRefusalCount) || 0)),
       industry: typeof parsed.industry === "string" ? parsed.industry : fallback.industry ?? "",
       paperDir,
       inboxPdfPath: fallback.inboxPdfPath,
@@ -196,15 +255,17 @@ export function firstPendingStudioStage(
   state: PaperState,
   skip: readonly StudioStageId[] = [],
 ): StudioStageId | undefined {
-  return STUDIO_STAGES.find((s) => !isCompleted(state, s) && !skip.includes(s));
+  const eff = effectiveStudioSkip(state, skip);
+  return STUDIO_STAGES.find((s) => !isCompleted(state, s) && !eff.includes(s));
 }
 
 export function firstUnstartedStudioStage(
   state: PaperState,
   skip: readonly StudioStageId[] = [],
 ): StudioStageId | undefined {
+  const eff = effectiveStudioSkip(state, skip);
   return STUDIO_STAGES.find(
-    (s) => !isCompleted(state, s) && !skip.includes(s) && !hasStudioStarted(state, s),
+    (s) => !isCompleted(state, s) && !eff.includes(s) && !hasStudioStarted(state, s),
   );
 }
 
@@ -212,7 +273,8 @@ export function waitingStudioStage(
   state: PaperState,
   skip: readonly StudioStageId[] = [],
 ): StudioStageId | undefined {
-  return STUDIO_STAGES.find((s) => !isCompleted(state, s) && !skip.includes(s) && hasStudioStarted(state, s));
+  const eff = effectiveStudioSkip(state, skip);
+  return STUDIO_STAGES.find((s) => !isCompleted(state, s) && !eff.includes(s) && hasStudioStarted(state, s));
 }
 
 /** スライド・動画・クイズ・単語帳のうち、この論文で扱うもの */
@@ -221,12 +283,16 @@ export function requiredStudioStages(skip: readonly StudioStageId[] = []): Studi
 }
 
 export function studioKickoffBegun(state: PaperState, skip: readonly StudioStageId[] = []): boolean {
-  return requiredStudioStages(skip).some((s) => isCompleted(state, s) || hasStudioStarted(state, s));
+  return requiredStudioStages(effectiveStudioSkip(state, skip)).some(
+    (s) => isCompleted(state, s) || hasStudioStarted(state, s),
+  );
 }
 
 /** 4種それぞれが生成待ち（開始済み）か完了 */
 export function studioKickoffSettled(state: PaperState, skip: readonly StudioStageId[] = []): boolean {
-  return requiredStudioStages(skip).every((s) => isCompleted(state, s) || hasStudioStarted(state, s));
+  return requiredStudioStages(effectiveStudioSkip(state, skip)).every(
+    (s) => isCompleted(state, s) || hasStudioStarted(state, s),
+  );
 }
 
 export function markStudioStarted(state: PaperState, stage: StageId): void {

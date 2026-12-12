@@ -27,6 +27,8 @@ import {
   bindEduSharePaper,
   clearStage,
   doneMarkerPath,
+  effectiveStudioSelected,
+  effectiveStudioSkip,
   emptyState,
   firstPendingStudioStage,
   isCompleted,
@@ -514,11 +516,13 @@ export async function processOnePaper(
   }
   saveState(state);
 
-  const selected = cfg.studioGenerate;
+  // 動画を断られた論文では nlm-video を必要な段階から外す（NotebookLM の処理後に取り直す）
+  let selected = effectiveStudioSelected(state, cfg.studioGenerate);
+  const studioSkipNow = () => effectiveStudioSkip(state, cfg.studioSkip);
   if (isRetryCooling(state) && !hasPendingStudioHarvest(state, selected)) {
     const until = state.harvestRetryAt || state.kickoffRetryAt;
     log(`${item.filename}: 同じ失敗の再試行を遅らせます（${until} まで）`);
-    if (!state.waitingFor) state.waitingFor = firstPendingStudioStage(state, cfg.studioSkip) || "nlm-video";
+    if (!state.waitingFor) state.waitingFor = firstPendingStudioStage(state, studioSkipNow()) || "nlm-video";
     saveState(state);
     return "waiting";
   }
@@ -619,7 +623,7 @@ export async function processOnePaper(
 
   const skipStudioAfterDisconnect =
     isTargetClosedMessage(state.lastError) &&
-    studioKickoffSettled(state, cfg.studioSkip) &&
+    studioKickoffSettled(state, studioSkipNow()) &&
     videoFileReady(item.paperDir, state.videoMp4Path);
   let skipKickoff = opts.skipKickoff === true || (await currentNotebookQuotaPause(cfg)) != null;
   const forceSkipStudio = opts.skipStudio === true || skipStudioAfterDisconnect;
@@ -648,7 +652,7 @@ export async function processOnePaper(
           pdfPath: item.absPath,
           paperDir: item.paperDir,
           state,
-          studioSkip: cfg.studioSkip,
+          studioSkip: studioSkipNow(),
           quota: cfg,
           skipKickoff,
         });
@@ -657,6 +661,9 @@ export async function processOnePaper(
         skipKickoff = true;
         if (opts.onStudioQuota) opts.onStudioQuota();
         else log(STUDIO_QUOTA_MESSAGE);
+      }
+      if (state.videoUnavailable) {
+        selected = effectiveStudioSelected(state, cfg.studioGenerate);
       }
     }
 
@@ -719,7 +726,7 @@ export async function processOnePaper(
       } else {
         log(`${item.filename}: Notebook 利用量のため生成は止め、SciSpace まで進めました`);
       }
-      const stillPending = firstPendingStudioStage(state, cfg.studioSkip);
+      const stillPending = firstPendingStudioStage(state, studioSkipNow());
       if (
         stillPending ||
         !isCompleted(state, "sci-meta") ||
@@ -740,7 +747,7 @@ export async function processOnePaper(
 
     await runEduShareMaterials(page, { paperDir: item.paperDir, state, selected });
     await attachEduShareVideo(page, state);
-    const pendingStudio = firstPendingStudioStage(state, cfg.studioSkip);
+    const pendingStudio = firstPendingStudioStage(state, studioSkipNow());
     if (pendingStudio) {
       log(
         `${item.filename}: SciSpace / Edu Share まで進めたので、残りの ${pendingStudio} は生成待ちとして明け渡します`,
@@ -748,7 +755,7 @@ export async function processOnePaper(
       throw new GenerationWaitingError(pendingStudio);
     }
     if (
-      !cfg.studioSkip.includes("nlm-video") &&
+      !studioSkipNow().includes("nlm-video") &&
       state.completed.includes("nlm-video") &&
       !videoFileReady(item.paperDir, state.videoMp4Path)
     ) {
@@ -761,7 +768,7 @@ export async function processOnePaper(
     await verifyEduSharePaper(page, {
       paperDir: item.paperDir,
       state,
-      studioSkip: cfg.studioSkip,
+      studioSkip: studioSkipNow(),
     });
 
     moveInboxPdfToPaperDir(item.absPath, item.paperDir);
@@ -786,8 +793,8 @@ export async function processOnePaper(
     state.lastError = msg;
     saveState(state);
     logError(`${item.filename}: ${msg}`);
-    if (isTargetClosedError(e) && studioKickoffBegun(state, cfg.studioSkip)) {
-      const stage = firstPendingStudioStage(state, cfg.studioSkip) || state.waitingFor || "nlm-video";
+    if (isTargetClosedError(e) && studioKickoffBegun(state, studioSkipNow())) {
+      const stage = firstPendingStudioStage(state, studioSkipNow()) || state.waitingFor || "nlm-video";
       state.waitingFor = stage;
       if (!state.generationStartedAt) state.generationStartedAt = new Date().toISOString();
       saveState(state);

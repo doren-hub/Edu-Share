@@ -5,6 +5,7 @@ import {
   STUDIO_RELATIVE_TIME,
   isExplainerVideoCardText,
   isFailedStudioCardText,
+  isVideoSourceRefusalText,
   isSlideDeckCardText,
   isSlideGenerationInProgress,
   isVideoGenerationInProgress,
@@ -160,6 +161,13 @@ export async function failedStudioArtifactSummaries(
   return (await studioArtifactCards(page))
     .filter(card => matchesKind(card, kind) && card.failed)
     .map(card => card.text.slice(0, 80));
+}
+
+/** Returns how many failed video cards carry the source-refusal message (not a transient failure). */
+export async function refusedVideoArtifactCount(page: Page): Promise<number> {
+  return (await studioArtifactCards(page)).filter(
+    card => card.failed && isVideoSourceRefusalText(card.text),
+  ).length;
 }
 
 /** Returns true if a card for the given kind exists and is completed and ready to open. */
