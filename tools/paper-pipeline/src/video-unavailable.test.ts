@@ -10,6 +10,7 @@ import {
   emptyState,
   firstPendingStudioStage,
   loadState,
+  noteVideoKickoffPress,
   noteVideoRefusal,
   STUDIO_STAGES,
   studioKickoffSettled,
@@ -171,6 +172,23 @@ test("giveUpVideoIfRefused: 拒否カードだけを数え、再試行だけの�
         assert.ok(saved.videoUnavailable?.at);
         assert.deepEqual(saved.studioStarted, []);
         assert.equal(saved.waitingFor, "");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    await t.test("同じ拒否カード 1 枚のまま 2 回の試行で動画なしを確定する（二重には数えない）", async () => {
+      const { dir, state } = tempState({ studioStarted: ["nlm-video"] });
+      try {
+        await page.setContent(row("a", REFUSAL));
+        noteVideoKickoffPress(state); // 1 回目の生成
+        assert.equal(await giveUpVideoIfRefused(page, state), false);
+        // 次の回に同じカードを見ても、押していないので数え直さない
+        assert.equal(await giveUpVideoIfRefused(page, state), false);
+        assert.equal(state.videoRefusalCount, 1);
+        noteVideoKickoffPress(state); // 2 回目の生成（再試行で同じカードを使い回す）
+        assert.equal(await giveUpVideoIfRefused(page, state), true);
+        assert.ok(loadState(dir, state).videoUnavailable);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }

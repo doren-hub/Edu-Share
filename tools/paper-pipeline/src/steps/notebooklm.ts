@@ -27,6 +27,7 @@ import {
   isCompleted,
   markCompleted,
   markStudioStarted,
+  noteVideoKickoffPress,
   noteVideoRefusal,
   requiredStudioStages,
   saveState,
@@ -2485,6 +2486,7 @@ export async function tryKickoffStudio(
       stage,
       kickoff: true,
     });
+    if (stage === "nlm-video") noteVideoKickoffPress(state);
     markStudioStarted(state, stage);
     if (!state.kickoffRetryStage || state.kickoffRetryStage === stage) {
       state.kickoffRetryAt = "";
@@ -2501,7 +2503,10 @@ export async function tryKickoffStudio(
     }
     const msg = collectErrMsg(e);
     if (/ソースが 0 件のため|Studio 生成が失敗したままです/.test(msg)) {
-      if (stage === "nlm-video" && (await giveUpVideoIfRefused(page, state))) return "skipped";
+      if (stage === "nlm-video") {
+        noteVideoKickoffPress(state);
+        if (await giveUpVideoIfRefused(page, state)) return "skipped";
+      }
       throw e instanceof Error ? e : new Error(msg);
     }
     warn(`${stage} の開始に失敗したので後でやり直します: ${msg}`);
@@ -2675,7 +2680,7 @@ export async function runStudioParallel(
 
   const want = (stage: StudioStageId) => !effectiveStudioSkip(state, skipStudio).includes(stage);
   if (skipStudio.length) {
-    log(`Studio 生成対象: ${formatStudioGenerateJa(requiredStudioStages(skipStudio))}`);
+    log(`Studio 生成対象: ${formatStudioGenerateJa(requiredStudioStages(effectiveStudioSkip(state, skipStudio)))}`);
   }
 
   let videoScan: VideoKickoffScan | undefined;

@@ -81,6 +81,10 @@ export type PaperState = {
   videoUnavailable?: { at: string; reason: string };
   /** 動画の拒否カードを確認した数（一時的な失敗は数えない） */
   videoRefusalCount?: number;
+  /** 動画の生成ボタンを押した回数（同じ失敗カードを二重に数えないため） */
+  videoKickoffPresses?: number;
+  /** videoRefusalCount に反映済みの videoKickoffPresses */
+  videoRefusalCountedPress?: number;
 };
 
 /** 動画の拒否が何回続いたら動画なしにするか */
@@ -89,14 +93,30 @@ export const VIDEO_REFUSAL_LIMIT = 2;
 export const VIDEO_UNAVAILABLE_REASON =
   "NotebookLM が動画解説の生成を断りました（動画解説を生成できませんでした。新しいソースを試してください）";
 
-/** 動画の拒否を記録する。上限に達して動画なしになったら true */
+/** 動画の生成ボタンを押した（開始できた、または失敗カードが出た）ことを数える */
+export function noteVideoKickoffPress(state: PaperState): void {
+  state.videoKickoffPresses = (state.videoKickoffPresses ?? 0) + 1;
+  saveState(state);
+}
+
+/**
+ * 動画の拒否を記録する。上限に達して動画なしになったら true。
+ * 画面上の拒否カードの枚数と、生成を押した回数のうち大きいほうで数える
+ * （再試行が同じカードを使い回しても、押すたびに 1 回ぶん進む）。
+ */
 export function noteVideoRefusal(
   state: PaperState,
   observedCards: number,
   now: Date = new Date(),
 ): boolean {
   if (state.videoUnavailable) return true;
-  const count = Math.max(state.videoRefusalCount ?? 0, Math.floor(observedCards));
+  const prev = state.videoRefusalCount ?? 0;
+  let count = Math.max(prev, Math.floor(observedCards));
+  const presses = state.videoKickoffPresses ?? 0;
+  if (presses > (state.videoRefusalCountedPress ?? 0)) {
+    count = Math.max(count, prev + 1);
+    state.videoRefusalCountedPress = presses;
+  }
   state.videoRefusalCount = count;
   if (count >= VIDEO_REFUSAL_LIMIT) {
     state.videoUnavailable = { at: now.toISOString(), reason: VIDEO_UNAVAILABLE_REASON };
@@ -222,6 +242,8 @@ export function loadState(paperDir: string, fallback: PaperState): PaperState {
           ? { at: parsed.videoUnavailable.at, reason: parsed.videoUnavailable.reason }
           : undefined,
       videoRefusalCount: Math.max(0, Math.floor(Number(parsed.videoRefusalCount) || 0)),
+      videoKickoffPresses: Math.max(0, Math.floor(Number(parsed.videoKickoffPresses) || 0)),
+      videoRefusalCountedPress: Math.max(0, Math.floor(Number(parsed.videoRefusalCountedPress) || 0)),
       industry: typeof parsed.industry === "string" ? parsed.industry : fallback.industry ?? "",
       paperDir,
       inboxPdfPath: fallback.inboxPdfPath,
