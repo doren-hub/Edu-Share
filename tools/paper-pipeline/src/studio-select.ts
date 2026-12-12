@@ -2,6 +2,7 @@ import { artifactArchived } from "./artifact-record.ts";
 import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import {
+  effectiveStudioSelected,
   STUDIO_STAGES,
   type PaperState,
   type StudioStageId,
@@ -114,5 +115,5 @@ export function missingStudioStages(
   state: PaperState,
   selected: readonly StudioStageId[],
 ): StudioStageId[] {
-  return selected.filter((s) => !studioArtifactReady(state, s));
+  return effectiveStudioSelected(state, selected).filter((s) => !studioArtifactReady(state, s));
 }

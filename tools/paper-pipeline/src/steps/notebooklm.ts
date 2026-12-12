@@ -15,16 +15,20 @@ import {
   hasStudioArtifact,
   inProgressStudioArtifactSummaries,
   openStudioArtifact,
+  refusedVideoArtifactCount,
   studioArtifactCards,
   type StudioArtifactKind,
 } from "../studio-artifact-cards.ts";
 import {
   firstPendingStudioStage,
+  effectiveStudioSkip,
   firstUnstartedStudioStage,
   hasStudioStarted,
   isCompleted,
   markCompleted,
   markStudioStarted,
+  noteVideoKickoffPress,
+  noteVideoRefusal,
   requiredStudioStages,
   saveState,
   studioKickoffSettled,
@@ -2423,6 +2427,9 @@ async function unmarkStaleStudioStarts(
   if (hasStudioStarted(state, "nlm-video") && !isCompleted(state, "nlm-video") && (!startRecent || failedVideo)) {
     const scan = await scanPageVideoOutputs(page);
     const hasVideoProgress = scan.explainerCount + scan.shortCount > 0 || busyVideo;
+    if (!hasVideoProgress && failedVideo && (await giveUpVideoIfRefused(page, state))) {
+      return;
+    }
     if (!hasVideoProgress) {
       log(
         failedVideo
@@ -2438,6 +2445,24 @@ async function unmarkStaleStudioStarts(
       saveState(state);
     }
   }
+}
+
+/**
+ * 動画の失敗カードが「動画解説を生成できませんでした」というソース側の拒否なら数える。
+ * 所定の回数に達したら動画なしの状態を保存して true を返す（一時的な失敗は数えない）。
+ */
+export async function giveUpVideoIfRefused(page: Page, state: PaperState): Promise<boolean> {
+  if (state.videoUnavailable) return true;
+  const refused = await refusedVideoArtifactCount(page).catch(() => 0);
+  if (refused === 0) return false;
+  if (!noteVideoRefusal(state, refused)) {
+    log(`nlm-video: NotebookLM が動画解説を断りました（${refused} 件目）。もう一度だけ試します`);
+    return false;
+  }
+  log(
+    `動画は NotebookLM に断られたので動画なしで登録します（${state.videoUnavailable!.at} に確定: ${state.videoUnavailable!.reason}）`,
+  );
+  return true;
 }
 
 export async function tryKickoffStudio(
@@ -2461,6 +2486,7 @@ export async function tryKickoffStudio(
       stage,
       kickoff: true,
     });
+    if (stage === "nlm-video") noteVideoKickoffPress(state);
     markStudioStarted(state, stage);
     if (!state.kickoffRetryStage || state.kickoffRetryStage === stage) {
       state.kickoffRetryAt = "";
@@ -2477,6 +2503,10 @@ export async function tryKickoffStudio(
     }
     const msg = collectErrMsg(e);
     if (/ソースが 0 件のため|Studio 生成が失敗したままです/.test(msg)) {
+      if (stage === "nlm-video") {
+        noteVideoKickoffPress(state);
+        if (await giveUpVideoIfRefused(page, state)) return "skipped";
+      }
       throw e instanceof Error ? e : new Error(msg);
     }
     warn(`${stage} の開始に失敗したので後でやり直します: ${msg}`);
@@ -2648,9 +2678,9 @@ export async function runStudioParallel(
   await logStudioCardSummaries(page);
   await unmarkStaleStudioStarts(page, state, skipKickoff);
 
-  const want = (stage: StudioStageId) => !skipStudio.includes(stage);
+  const want = (stage: StudioStageId) => !effectiveStudioSkip(state, skipStudio).includes(stage);
   if (skipStudio.length) {
-    log(`Studio 生成対象: ${formatStudioGenerateJa(requiredStudioStages(skipStudio))}`);
+    log(`Studio 生成対象: ${formatStudioGenerateJa(requiredStudioStages(effectiveStudioSkip(state, skipStudio)))}`);
   }
 
   let videoScan: VideoKickoffScan | undefined;
@@ -2756,7 +2786,9 @@ export async function runStudioParallel(
               : generationStartIsRecent(state)
                 ? "生成開始猶予内"
                 : "";
-        if (waitReason) {
+        if (failedVideo && (await giveUpVideoIfRefused(page, state))) {
+          /* 動画なしで進める */
+        } else if (waitReason) {
           log(`nlm-video の出力カードはまだ無いが生成中・確認待ちなので、開始は維持します（理由: ${waitReason}）`);
         } else {
           log(
@@ -2875,8 +2907,10 @@ export async function runNotebookLm(
 ): Promise<void> {
   const { homeUrl, pdfPath, paperDir, state, skipSlidesVideo = false } = opts;
   const skipKickoff = opts.skipKickoff === true;
-  const skipStudio: readonly StudioStageId[] =
-    opts.studioSkip ?? (skipSlidesVideo ? ["nlm-slides", "nlm-video"] : []);
+  const skipStudio: readonly StudioStageId[] = effectiveStudioSkip(
+    state,
+    opts.studioSkip ?? (skipSlidesVideo ? ["nlm-slides", "nlm-video"] : []),
+  );
   forgetUnstableNotebook(state);
   const should = (id: Parameters<typeof isCompleted>[1]) => !isCompleted(state, id);
   const wantStudio = (id: StudioStageId) => !skipStudio.includes(id);

@@ -1,5 +1,6 @@
 import { artifactArchived } from "./artifact-record.ts";
 import {
+  effectiveStudioSelected,
   hasStudioStarted,
   isCompleted,
   studioKickoffBegun,
@@ -14,15 +15,17 @@ import { isRetryCooling } from "./waiting.ts";
 
 export function hasAnyStudioArtifact(
   state: PaperState,
-  selected: readonly StudioStageId[],
+  selectedAll: readonly StudioStageId[],
 ): boolean {
+  const selected = effectiveStudioSelected(state, selectedAll);
   return selected.some((s) => isCompleted(state, s) || studioArtifactReady(state, s));
 }
 
 export function missingEduUploads(
   state: PaperState,
-  selected: readonly StudioStageId[],
+  selectedAll: readonly StudioStageId[],
 ): StudioStageId[] {
+  const selected = effectiveStudioSelected(state, selectedAll);
   const uploaded = new Set(state.eduUploaded ?? []);
   return selected.filter((s) =>
     !(s === "nlm-video" && artifactArchived(state, "video")) &&
@@ -33,8 +36,9 @@ export function missingEduUploads(
 /** NotebookLM で生成済みの可能性があるが、ローカルにまだ無い Studio 出力 */
 export function hasPendingStudioHarvest(
   state: PaperState,
-  selected: readonly StudioStageId[],
+  selectedAll: readonly StudioStageId[],
 ): boolean {
+  const selected = effectiveStudioSelected(state, selectedAll);
   if (!state.notebooklmUrl?.trim()) return false;
   return missingStudioStages(state, selected).some((s) => {
     if (isCompleted(state, s)) return false;
@@ -46,8 +50,9 @@ export function hasPendingStudioHarvest(
 /** 利用量が止まっているあいだに進められる作業がある */
 export function hasHarvestableWork(
   state: PaperState,
-  selected: readonly StudioStageId[],
+  selectedAll: readonly StudioStageId[],
 ): boolean {
+  const selected = effectiveStudioSelected(state, selectedAll);
   if (state.skippedAlreadyUploaded && !state.eduShareTestId && !state.eduShareTestUrl) {
     return false;
   }
@@ -82,9 +87,10 @@ export function hasHarvestableWork(
 /** Chrome 切断後やメタ未取得のとき、Studio を開き直さない */
 export function shouldSkipNotebookVisit(
   state: PaperState,
-  selected: readonly StudioStageId[],
+  selectedAll: readonly StudioStageId[],
   opts: { skipKickoff?: boolean; skipStudio?: boolean } = {},
 ): boolean {
+  const selected = effectiveStudioSelected(state, selectedAll);
   if (hasPendingStudioHarvest(state, selected)) return false;
   if (needsLocalVideoFile(state) && !isRetryCooling(state)) return false;
   if (needsLocalVideoFile(state)) return true;

@@ -321,7 +321,19 @@ export function isFailedStudioCardText(text: string): boolean {
   const t = text.replace(/\s+/g, " ").trim();
   if (!t) return false;
   if (/生成に失敗|couldn't generate|failed to generate/i.test(t)) return true;
+  if (isVideoSourceRefusalText(t)) return true;
   return /再試行/.test(t) && /失敗|削除|生成|エラー|動画|スライド|クイズ|フラッシュ|単語/i.test(t);
+}
+
+/**
+ * NotebookLM がソースを理由に動画解説の生成を断った失敗カードか。
+ * 利用量やブラウザ切断などの一時的な失敗や、文言の無い「再試行」だけのカードは含めない。
+ */
+export function isVideoSourceRefusalText(text: string): boolean {
+  const t = text.replace(/\s+/g, " ").trim();
+  if (!t) return false;
+  if (/動画解説を生成できませんでした/.test(t)) return true;
+  return /(couldn['’]t|could not|unable to|wasn['’]t able to) generate (a |the )?video overview/i.test(t);
 }
 
 /** チャット欄のカスタマイズ（Studio の生成ダイアログではない） */

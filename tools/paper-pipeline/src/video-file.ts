@@ -171,7 +171,9 @@ export function needsLocalVideoFile(state: {
   notebooklmUrl: string;
   waitingFor?: string;
   studioStarted?: string[];
+  videoUnavailable?: { at: string; reason: string };
 }): boolean {
+  if (state.videoUnavailable) return false;
   if (artifactArchived(state, "video")) return false;
   if (!state.notebooklmUrl) return false;
   if (videoFileReady(state.paperDir, state.videoMp4Path)) return false;
