@@ -607,6 +607,14 @@ export function titleLooksLikeBadSciSpaceCapture(title: string): boolean {
   return false;
 }
 
+/**
+ * 題名として採用しない候補か。新しい題名を弾く条件と、すでに入っている state.title を
+ * ファイル名に戻す条件の両方でこの 1 つの関数を使い、判定がずれないようにする。
+ */
+export function titleRejectedAsNonTitle(title: string): boolean {
+  return titleLooksLikeBadSciSpaceCapture(title) || looksLikeCitationTitle(title) || looksLikeVenueLine(title);
+}
+
 /** SciSpace 個別ページなどから誤って取れた掲載誌 */
 export function venueLooksLikeBadSciSpaceCapture(venue: string, authors = ""): boolean {
   const v = venue.trim();

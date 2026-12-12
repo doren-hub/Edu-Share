@@ -9,7 +9,7 @@ import {
   usableDoiForEduShare,
   usableYearForEduShare,
 } from "./edushare-limits.ts";
-import { looksLikePdfHeaderJunk, metadataPasteFromCard, titleLooksLikeBadSciSpaceCapture } from "./scispace-card.ts";
+import { looksLikePdfHeaderJunk, titleRejectedAsNonTitle, metadataPasteFromCard, titleLooksLikeBadSciSpaceCapture } from "./scispace-card.ts";
 import { applyExtractedCard } from "./steps/scispace.ts";
 import { usableEduShareTitle, usableEduShareVenue, waitForSciSpaceSaveResult } from "./steps/edushare.ts";
 import { pushUniqueFailed } from "./run-report.ts";
@@ -52,6 +52,14 @@ test("すでに悪い題名が state.title にある論文は、補修でファ�
     const card = { title: "", yearAuthorLine: "", authors: "", publicationYear: "", venue: "", doi: "", paste: "", tldr: "" };
     applyExtractedCard(state, `${name}.pdf`, card);
     assert.equal(state.title, name);
+  }
+  // 引用文・雑誌名の形の題名も同じ関数で判定されて戻る
+  for (const bad of ["Commun. Math. Phys. 12, 3—4 (2020)", "Journal of Applied Physics, vol. 5"]) {
+    const st = emptyState({ filename: "c.pdf", inboxPdfPath: "/tmp/c.pdf", paperDir: "/tmp" });
+    st.title = bad;
+    assert.ok(titleRejectedAsNonTitle(bad), bad);
+    applyExtractedCard(st, "c.pdf", { title: "", yearAuthorLine: "", authors: "", publicationYear: "", venue: "", doi: "", paste: "", tldr: "" });
+    assert.equal(st.title, "c");
   }
   // 200 字以内でも頭の印字なら戻す
   const state = emptyState({ filename: "s11.pdf", inboxPdfPath: "/tmp/s11.pdf", paperDir: "/tmp" });
@@ -125,6 +133,7 @@ test("SciSpace 欄に「入力が不正です」が出たら待ち切らずそ�
     waitForSciSpaceSaveResult(fakeSection("入力が不正です", waits), 1),
     /メタ情報の保存を断りました: 入力が不正です/,
   );
+  assert.equal(waits.n, 1);
 });
 
 test("「検出できませんでした」「著者が未設定」は警告で続け、保存成功は saved", async () => {
