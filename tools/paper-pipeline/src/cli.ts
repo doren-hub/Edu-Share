@@ -18,7 +18,7 @@ import {
   waitUntilUnblocked,
 } from "./human.ts";
 import {
-  EXIT_EDUSHARE_UNREACHABLE, EXIT_SCISPACE_FOLDER_UNAVAILABLE, ServiceUnavailableError, type ServiceStop,
+  EXIT_EDUSHARE_UNREACHABLE, EXIT_SCISPACE_FOLDER_UNAVAILABLE, ServiceUnavailableError, pushUniqueFailed, type ServiceStop,
 } from "./run-report.ts";
 import { isMainModule } from "./orchestrate.ts";
 import { maybeLoginEduShare } from "./steps/edushare.ts";
@@ -261,7 +261,7 @@ async function main(): Promise<void> {
     );
     session = repairedRun.session;
     processed.push(...repairedRun.value.updated);
-    failed.push(...repairedRun.value.failed);
+    pushUniqueFailed(failed, repairedRun.value.failed);
     if (repairedRun.value.updated.length || repairedRun.value.failed.length) {
       log(
         `SciSpace リンク補修: 更新 ${repairedRun.value.updated.length} / 失敗 ${repairedRun.value.failed.length}`,
@@ -272,7 +272,7 @@ async function main(): Promise<void> {
     );
     session = metaRun.session;
     processed.push(...metaRun.value.updated);
-    failed.push(...metaRun.value.failed);
+    pushUniqueFailed(failed, metaRun.value.failed);
     if (metaRun.value.updated.length || metaRun.value.failed.length) {
       log(
         `SciSpace メタ補修: 更新 ${metaRun.value.updated.length} / 失敗 ${metaRun.value.failed.length}`,
@@ -281,7 +281,7 @@ async function main(): Promise<void> {
     const descRun = await runCatchingLogin(session, cfg, (page) => repairPaperDescriptions(page, cfg));
     session = descRun.session;
     processed.push(...descRun.value.updated);
-    failed.push(...descRun.value.failed);
+    pushUniqueFailed(failed, descRun.value.failed);
     if (descRun.value.updated.length || descRun.value.failed.length) {
       log(
         `説明欄補修: 更新 ${descRun.value.updated.length} / 失敗 ${descRun.value.failed.length}`,
@@ -359,7 +359,7 @@ async function main(): Promise<void> {
         process.exitCode = EXIT_QUOTA;
         break;
       } else {
-        failed.push(item.filename);
+        pushUniqueFailed(failed, [item.filename]);
         if (cfg.stopOnError) break;
         if (!(await pageAlive(session.page))) {
           warn("失敗後もブラウザが閉じているため再起動して次の論文へ進みます");

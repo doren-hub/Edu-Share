@@ -22,6 +22,8 @@ export {
   REFERENCE_SECTION_HEADING_RE,
 } from "./pdf-grounding.ts";
 
+import { EDU_TITLE_MAX, limitAuthorNames, limitVenue } from "./edushare-limits.ts";
+
 const MIDDLE_DOT = String.raw`[\u00B7\u2022\u2027\u2219\u22C5\u30FB\uFF65]`;
 export const YEAR_AUTHOR = new RegExp(`^((?:19|20)\\d{2})\\s*${MIDDLE_DOT}\\s*(.+)$`, "u");
 
@@ -562,9 +564,31 @@ function looksLikeNonTitleFragment(t: string): boolean {
   return false;
 }
 
+/**
+ * PDF の頭にある配信元の印字（IP・ダウンロード日時・Copyright）、雑誌名・巻号・ISSN、
+ * 著者一覧・所属、引用文、掲載予定の決まり文句。題名ではない。
+ */
+export function looksLikePdfHeaderJunk(s: string): boolean {
+  const t = s.trim();
+  if (!t) return false;
+  if (/\bIP:\s*\d{1,3}(?:\.\d{1,3}){3}/.test(t)) return true;
+  if (/\bcopyright\s*[:©]|\bDelivered by\b|\bDownloaded from\b/i.test(t)) return true;
+  if (/\be-?ISSN\b|\bISSN\s*:?\s*\d{4}-\d{3}[\dXx]/i.test(t)) return true;
+  if (/\bSuggested Citation\b/i.test(t)) return true;
+  if (/\bThis article has been accepted for inclusion\b/i.test(t)) return true;
+  if (/\bvol\.?\s*\d+,?\s*n[úu]m\.?\s*\d/i.test(t)) return true;
+  // 「Rudolph, Thomas; Eggenschwiler, Matthias; …」のような著者一覧
+  if (/^(?:\p{Lu}[\p{L}'’-]+,\s*\p{Lu}[\p{L}.'’ -]*;\s*){2,}/u.test(t)) return true;
+  // 長い文字列に大学・学部の所属が混ざっているもの
+  if (t.length > 120 && /\b(?:Universidad|Universit(?:y|é|à|ät)|Department of|Institute of)\b/i.test(t)) return true;
+  return false;
+}
+
 /** SciSpace 個別ページなどから誤って取れたタイトル */
 export function titleLooksLikeBadSciSpaceCapture(title: string): boolean {
   const t = title.trim();
+  // Edu Share は題名を 200 字までしか保存できない。これを超えるのは題名でなく PDF の頭の文字
+  if (t.length > EDU_TITLE_MAX || looksLikePdfHeaderJunk(t)) return true;
   if (!t || isBibliographyLabel(t) || titleLooksTruncated(t)) return true;
   if (looksLikeUnansweredSciSpaceResponse(t)) return true;
   if (looksLikeNonTitleFragment(t)) return true;
@@ -744,10 +768,11 @@ export function metadataPasteFromCard(
   }
   const ya = parseYearAuthor(card.yearAuthorLine);
   const prefix = card.yearAuthorLine.match(/^((?:19|20)\d{2}\s*[·•‧∙⋅・･]\s*)/u)?.[1];
-  const authorLine = ya ? `${prefix ?? `${ya.year}⋅`}${stripShowLess(ya.authors)}` : "";
+  const limitedAuthors = ya ? limitAuthorNames(stripShowLess(ya.authors)) : "";
+  const authorLine = ya && limitedAuthors ? `${prefix ?? `${ya.year}⋅`}${limitedAuthors}` : "";
   const currentVenue = options?.currentVenue ?? "";
-  const venue = !venueLooksLikeBadSciSpaceCapture(currentVenue, ya?.authors) ? currentVenue :
-    venueLooksLikeBadSciSpaceCapture(card.venue, ya?.authors) ? "" : card.venue;
+  const venue = limitVenue(!venueLooksLikeBadSciSpaceCapture(currentVenue, ya?.authors) ? currentVenue :
+    venueLooksLikeBadSciSpaceCapture(card.venue, ya?.authors) ? "" : card.venue);
   // Without a title the app would promote an unlabelled venue to title; without authors it
   // could infer a comma/"and" venue as authors. Preserve those app fields instead.
   const venueLine = !ya ? "" : !title && venue ? `${ya.year}-${venue}` : venue;

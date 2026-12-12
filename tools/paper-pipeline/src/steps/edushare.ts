@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Locator, Page } from "playwright";
 import { isInteractiveUi, isServiceStopError, LoginWaitTimeoutError, NeedVisibleChromeError, pageLooksLikeLoginWall, waitUntilUnblocked } from "../human.ts";
 import { ServiceUnavailableError } from "../run-report.ts";
-import { log, warn } from "../log.ts";
+import { error, log, warn } from "../log.ts";
 import { isOtherIndustryValue, pickPaperIndustry, titlesLikelySame, type ExistingPaper } from "../match.ts";
 import {
   stripTldrSnippetNumbers,
@@ -52,6 +52,15 @@ import {
   type StudioStageId,
 } from "../state.ts";
 import { fillIfVisible, saveFailureShot } from "../ui.ts";
+import {
+  EDU_TITLE_MAX,
+  SCISPACE_SAVE_NOTE_RE,
+  classifySciSpaceSaveNote,
+  limitVenue,
+  shortenAtBoundary,
+  usableDoiForEduShare,
+  usableYearForEduShare,
+} from "../edushare-limits.ts";
 import { videoArtifactPath, videoFileReady, ensureUploadableVideo, VIDEO_UPLOAD_MAX_BYTES } from "../video-file.ts";
 
 function shouldSkipSciSpacePaste(paste: string, filename: string): boolean {
@@ -91,7 +100,7 @@ export function usableEduShareTitle(state: PaperState): string {
   if (!t || isDummySciSpacePaste(t) || titleLooksLikeFilename(t, state.filename) || titleLooksLikeBadSciSpaceCapture(t)) {
     return "";
   }
-  return t.slice(0, 200);
+  return shortenAtBoundary(t, EDU_TITLE_MAX);
 }
 
 export function usableEduShareVenue(state: PaperState): string {
@@ -103,12 +112,11 @@ export function usableEduShareVenue(state: PaperState): string {
   if (!v || isDummySciSpacePaste(v) || /^(null|undefined)$/i.test(v) || venueLooksLikeBadSciSpaceCapture(v, card.authors)) {
     return "";
   }
-  return v.slice(0, 400);
+  return limitVenue(v);
 }
 
 function usableEduShareYear(state: PaperState): string {
-  const y = extractSciSpaceCardMeta(state.filesPaste, state.filename).publicationYear.trim();
-  return /^(?:19|20)\d{2}$/.test(y) ? y : "";
+  return usableYearForEduShare(extractSciSpaceCardMeta(state.filesPaste, state.filename).publicationYear);
 }
 
 async function pageBodyText(page: Page, timeoutMs = 8_000): Promise<string> {
@@ -582,10 +590,11 @@ export async function runEduShareUpload(
       }
     }
 
-    if (state.doi) {
+    const uploadDoi = usableDoiForEduShare(state.doi);
+    if (uploadDoi) {
       const doiInput = page.locator('input[placeholder*="10."]').first();
       const cur = await doiInput.inputValue().catch(() => "");
-      if (!cur.trim()) await fillIfVisible(doiInput, state.doi, "DOI");
+      if (!cur.trim()) await fillIfVisible(doiInput, uploadDoi, "DOI");
     }
 
     if (state.tldr.trim() && !/agent gallery|^home\b/i.test(state.tldr)) {
@@ -848,6 +857,26 @@ async function fillTldrFromPdfSummarize(page: Page, state: PaperState): Promise<
   return false;
 }
 
+/**
+ * SciSpace 欄の中だけで保存結果の文を待つ。「入力が不正です」などの保存失敗は待ち切らずに
+ * そのエラー文で失敗にする。「検出できませんでした」「著者が未設定」は警告として続ける。
+ */
+export async function waitForSciSpaceSaveResult(
+  sci: Pick<Locator, "getByText">,
+  timeoutMs = 60_000,
+): Promise<{ kind: "saved" | "warning"; text: string }> {
+  const note = sci.getByText(SCISPACE_SAVE_NOTE_RE).first();
+  await note.waitFor({ timeout: timeoutMs });
+  const text = ((await note.innerText().catch(() => "")) || "").trim();
+  const kind = classifySciSpaceSaveNote(text);
+  if (kind === "error") {
+    const msg = `Edu Share がメタ情報の保存を断りました: ${text.slice(0, 300)}`;
+    error(msg);
+    throw new Error(msg);
+  }
+  return { kind, text };
+}
+
 export async function applySciSpaceMetaToPaperPage(
   page: Page,
   opts: { paperDir: string; state: PaperState },
@@ -898,10 +927,8 @@ export async function applySciSpaceMetaToPaperPage(
         throw new Error("SciSpace 貼り付け欄に入力できませんでした");
       }
       await sci.getByRole("button", { name: "貼り付けを反映して保存" }).click();
-      const note = page.getByText(/メタ情報を保存しました|検出できませんでした|著者が未設定/);
-      await note.first().waitFor({ timeout: 60_000 });
-      const text = ((await note.first().innerText().catch(() => "")) || "").trim();
-      if (/検出できませんでした|著者が未設定|失敗/.test(text)) {
+      const { kind, text } = await waitForSciSpaceSaveResult(sci);
+      if (kind === "warning") {
         warn(`SciSpace 貼り付けは入れましたが、項目への反映はしませんでした: ${text}`);
       } else {
         log("Edu Share: メタ情報（タイトル・年著者・掲載・DOI）を保存");
@@ -932,10 +959,12 @@ export async function applySciSpaceMetaToPaperPage(
         "資料情報の掲載",
       );
     }
-    if (state.doi.trim()) {
+    const wantDoi = usableDoiForEduShare(state.doi);
+    if (state.doi.trim() && !wantDoi) warn("DOI の形でない、または長すぎるので Edu Share に送りません");
+    if (wantDoi) {
       await fillReactControl(
         info.locator("label").filter({ hasText: /^DOI/ }).locator("input"),
-        state.doi.trim().slice(0, 200),
+        wantDoi,
         "資料情報の DOI",
       );
     }

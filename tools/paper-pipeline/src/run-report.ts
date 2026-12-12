@@ -47,3 +47,10 @@ export function writeRunReport(report: RunReport): void {
     console.error("定期実行用の集計を書き込めませんでした");
   }
 }
+
+/** 同じ論文が補修と本処理の両方で失敗しても、結果表示の「失敗」には 1 回だけ入れる */
+export function pushUniqueFailed(failed: string[], names: readonly string[]): void {
+  for (const name of names) {
+    if (!failed.includes(name)) failed.push(name);
+  }
+}
