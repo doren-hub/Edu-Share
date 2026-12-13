@@ -96,7 +96,7 @@ export function readQuiz(text: string | undefined): { items: QuizItem[]; problem
     const n = index + 1;
     if (r.length <= answerCol) { problems.push({ kind: "quiz", n, problem: "row_too_short" }); return; }
     const options = optionCols.map((i) => clip(r[i]));
-    const answer = clip(r[answerCol]);
+    const answer = clip(r[answerCol]).toUpperCase();
     const item = { n, question: clip(r[0]), options, answer, hint: hintCol >= 0 ? clip(r[hintCol]) : "" };
     if (!item.question) problems.push({ kind: "quiz", n, problem: "empty_question" });
     if (options.some((o) => !o)) problems.push({ kind: "quiz", n, problem: "empty_option" });
@@ -170,9 +170,10 @@ export function listCandidatePapers(workDir: string): string[] {
 /** 元の PDF が残っているか（読まない。理由コードのためだけに見る）。 */
 function sourceStatus(paperDir: string): SourceStatus {
   try {
-    const state = JSON.parse(readFileSync(join(paperDir, "state.json"), "utf8")) as { inboxPdfPath?: unknown };
+    const text = readInsidePaper(paperDir, "state.json");
+    const state = (text === undefined ? {} : JSON.parse(text)) as { inboxPdfPath?: unknown };
     if (typeof state.inboxPdfPath === "string" && state.inboxPdfPath && isPlainFile(state.inboxPdfPath)) return "not_requested";
-  } catch { /* state.json がない・壊れている */ }
+  } catch { /* state.json が壊れている */ }
   return readdirSync(paperDir).some((f) => f.toLowerCase().endsWith(".pdf") && isPlainFile(join(paperDir, f)))
     ? "not_requested" : "pdf_missing";
 }
@@ -224,8 +225,13 @@ export function writeAtomically(path: string, body: string): void {
   }
 }
 
-/** 論文 1 件ずつ <outDir>/<paper_id>.json に書き、書かなかった論文は理由だけを返す。 */
+/**
+ * 論文 1 件ずつ <outDir>/<paper_id>.json に書き、書かなかった論文は理由だけを返す。
+ * 別の種の書き出しと混ざらないよう、出力先にすでに JSON があれば書かない。
+ */
 export function writeQualitySamples(outDir: string, results: BuildResult[]): { written: string[]; skipped: { paper_id: string; reason: string }[] } {
+  const existing = lstatSync(outDir, { throwIfNoEntry: false }) ? readdirSync(outDir).filter((f) => f.endsWith(".json")) : [];
+  if (existing.length > 0) throw new Error("出力先に前回の書き出しが残っています。空のフォルダを指定してください");
   const written: string[] = [];
   const skipped: { paper_id: string; reason: string }[] = [];
   for (const r of results) {

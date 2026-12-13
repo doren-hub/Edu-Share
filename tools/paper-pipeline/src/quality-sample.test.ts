@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
-  buildQualitySamples, listCandidatePapers, MAX_SAMPLE_CHARS, paperId, parseCsv, readQuiz, readVocab, writeQualitySamples,
+  buildQualitySamples, listCandidatePapers, MAX_SAMPLE_CHARS, paperId, parseCsv, readQuiz, readVocab, writeAtomically,
+  writeQualitySamples,
 } from "./quality-sample.ts";
 
 const TITLE = "Fictional Study Of Imaginary Widgets";
@@ -130,5 +131,28 @@ describe("点検用サンプルの書き出し", () => {
     const out = mkdtempSync(join(tmpdir(), "quality-out-"));
     writeQualitySamples(out, buildQualitySamples(opts(work)));
     assert.deepEqual(readdirSync(out), [`${paperId("a")}.json`]);
+  });
+
+  it("既にあるファイルを中身ごと置き換え、一時フォルダを残さない", () => {
+    const out = mkdtempSync(join(tmpdir(), "quality-out-"));
+    const path = join(out, "x.json");
+    writeFileSync(path, '{"old": true, "padding": "' + "o".repeat(500) + '"}\n');
+    writeAtomically(path, '{"new":1}\n');
+    assert.equal(readFileSync(path, "utf8"), '{"new":1}\n');
+    assert.deepEqual(readdirSync(out), ["x.json"]);
+  });
+
+  it("出力先に前回の書き出しがあれば書かない（種の違う書き出しを混ぜない）", () => {
+    const work = makeWork({ a: { quiz: QUIZ } });
+    const out = mkdtempSync(join(tmpdir(), "quality-out-"));
+    writeFileSync(join(out, "old.json"), "{}");
+    assert.throws(() => writeQualitySamples(out, buildQualitySamples(opts(work))), /前回の書き出し/);
+    assert.deepEqual(readdirSync(out), ["old.json"]);
+  });
+
+  it("小文字の正答も選択肢の記号として扱う", () => {
+    const { items, problems } = readQuiz("Question,Option A,Option B,Option C,Option D,Correct Answer,Hint\nQ,a,b,c,d,b,\n");
+    assert.equal(items[0]!.answer, "B");
+    assert.deepEqual(problems, []);
   });
 });
