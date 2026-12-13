@@ -286,6 +286,73 @@ test("ensureIndustry: 業界が空になったときは state.industry に「業
   }
 });
 
+function otherIndustryPage(initial: string, otherText: string) {
+  let selected = initial;
+  const calls: unknown[] = [];
+  const fakeSelect = {
+    isVisible: async () => true,
+    waitFor: async () => {},
+    inputValue: async () => selected,
+    locator: () => ({
+      allTextContents: async () => ["選択してください", "半導体・電子デバイス", "AI・データ", "その他"],
+    }),
+    selectOption: async (opt: any) => {
+      calls.push(opt);
+      selected = typeof opt === "string" ? opt : (opt.label ?? opt.value ?? "");
+    },
+  };
+  const page = {
+    locator: (sel: string) => {
+      if (sel === "#paper-industry") return fakeSelect;
+      if (sel === "label") {
+        return { filter: () => ({ first: () => ({ locator: () => ({ inputValue: async () => otherText }) }) }) };
+      }
+      throw new Error(`Unexpected selector: ${sel}`);
+    },
+  } as unknown as Page;
+  return { page, getSelected: () => selected, calls };
+}
+
+test("ensureIndustry: 判定できず「その他」で内容欄が空なら業界欄を未選択へ戻す", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ensure-industry-other-empty-"));
+  try {
+    const state = emptyState({ filename: "x.pdf", inboxPdfPath: "", paperDir: root });
+    const { page, getSelected } = otherIndustryPage("その他", "");
+    await ensureIndustry(page, "Unrelated and uncategorized generic document", state);
+    assert.equal(getSelected(), "");
+    assert.equal(state.industry, "業界未判定");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("ensureIndustry: 「その他」で内容欄に文字があるときはそのまま残す", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ensure-industry-other-text-"));
+  try {
+    const state = emptyState({ filename: "x.pdf", inboxPdfPath: "", paperDir: root });
+    const { page, getSelected, calls } = otherIndustryPage("その他", "海洋工学");
+    await ensureIndustry(page, "Unrelated and uncategorized generic document", state);
+    assert.equal(getSelected(), "その他");
+    assert.equal(calls.length, 0);
+    assert.equal(state.industry, "その他（海洋工学）");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("ensureIndustry: 判定できたときは「その他」から判定した業界へ切り替える", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ensure-industry-other-pick-"));
+  try {
+    const state = emptyState({ filename: "x.pdf", inboxPdfPath: "", paperDir: root });
+    const { page, getSelected } = otherIndustryPage("その他", "");
+    await ensureIndustry(page, "Review of Nanosheet Transistors Technology", state);
+    assert.equal(getSelected(), "半導体・電子デバイス");
+    assert.equal(state.industry, "半導体・電子デバイス");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("開始ボタンが無くてもクイズと単語帳のCSVプールURLが開けば確認を通す", async () => {
   const root = mkdtempSync(join(tmpdir(), "csv-verify-take-"));
   try {
