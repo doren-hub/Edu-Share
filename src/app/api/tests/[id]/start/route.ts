@@ -12,6 +12,7 @@ import {
 } from "@/lib/claude-quiz";
 import { attachSourcePdfHighlightsToQuestions } from "@/lib/attach-source-pdf-highlights";
 import { getObjectBytes } from "@/lib/object-storage";
+import { shuffleMcOptions } from "@/lib/mc-answer";
 import { makeQuestionPerformanceKey } from "@/lib/question-performance";
 import type { StoredQuestion } from "@/lib/types";
 import { isStoredQuestionLike } from "@/lib/is-stored-question";
@@ -708,6 +709,10 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
         }
       }
     }
+
+    // 正答の位置が偏らないよう、出題する選択肢の並びをセッションごとに混ぜて保存する。
+    // 保存した並びで採点・結果表示・再開をするので、途中で順が変わらない。
+    questions = questions.map((q) => (q.type === "multiple_choice" ? shuffleMcOptions(q) : q));
 
     const { data: session, error: sErr } = await admin
       .from("quiz_sessions")

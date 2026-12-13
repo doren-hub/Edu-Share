@@ -1,6 +1,6 @@
 import { createHash } from "crypto";
 import type { AnswerMap, StoredQuestion } from "@/lib/types";
-import { isMcAnswerCorrect } from "./mc-answer.ts";
+import { isMcAnswerCorrect, mcOriginalFrame } from "./mc-answer.ts";
 
 const ESSAY_PASS_SCORE = 6;
 
@@ -8,14 +8,18 @@ export function makeQuestionPerformanceKey(
   testId: string,
   q: StoredQuestion,
 ): string {
+  // 選択肢を並べ替えて出題しても同じ設問として数えるため、並べ替え前の並びで鍵を作る
   const parts =
     q.type === "multiple_choice"
-      ? [
-          q.type,
-          q.prompt.trim(),
-          ...q.options.map((o) => o.trim()),
-          String(q.correctIndex),
-        ]
+      ? (() => {
+          const orig = mcOriginalFrame(q);
+          return [
+            q.type,
+            q.prompt.trim(),
+            ...orig.options.map((o) => o.trim()),
+            String(orig.correctIndex),
+          ];
+        })()
       : [q.type, q.prompt.trim(), (q.referenceAnswer ?? "").trim()];
   const payload = [testId, ...parts].join("\u001e");
   return createHash("sha256").update(payload, "utf8").digest("hex").slice(0, 48);
