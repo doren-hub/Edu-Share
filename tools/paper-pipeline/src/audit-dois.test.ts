@@ -101,6 +101,11 @@ test("applyExtractedCard: PDF 本文に無い DOI は Files 表から採用せ�
 test("本文の切れ端・引用文は題名にも著者にも採用しない（#369 の 3 件の文字列）", () => {
   // 題名
   assert.ok(titleRejectedAsNonTitle("Performance Max and"));
+  assert.ok(titleRejectedAsNonTitle("Search & Display &"));
+  // 末尾が大文字 1 文字などの正しい題名は弾かない
+  for (const ok of ["Vitamin A", "Protein Kinase A", "Hepatitis A", "Tools for Part A", "Notes on Plan B"]) {
+    assert.equal(titleRejectedAsNonTitle(ok), false, ok);
+  }
   assert.ok(
     titleRejectedAsNonTitle(
       "Rudolph, Thomas; Eggenschwiler, Matthias; Hauschke, Andreas Article The customer spending map: Suggested Citation: Rudolph (2025)",
