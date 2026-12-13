@@ -30,6 +30,20 @@ export function isBibliographyLabel(value: string): boolean {
   return /^(doi|journal|authors?|title|venue|publication|published in|publication year|year|著者|掲載先|掲載誌|タイトル|論文タイトル|発表年|年|不明|unknown|n\/a|none|未設定|著者未設定|なし|無|-)$/i.test(text);
 }
 
+const NAME_PARTICLES = new Set(["van", "von", "de", "der", "den", "da", "di", "del", "la", "le", "bin", "ibn", "al", "dos", "du", "ter", "ten", "y"]);
+
+/**
+ * 本文の切れ端（「leveraging cutting-edge attribution」のように、3 語以上がすべて小文字始まり）。
+ * ファミリーネームの前置詞（van, von, de など）以外が小文字で始まる人名は無い。
+ */
+export function looksLikeProseFragment(value: string): boolean {
+  const text = value.trim();
+  if (/[,;·⋅•\n]/.test(text)) return false;
+  const words = text.split(/\s+/).filter(Boolean);
+  if (words.length < 3) return false;
+  return words.every((w) => /^\p{Ll}/u.test(w) && !NAME_PARTICLES.has(w));
+}
+
 export function isInvalidAuthorValue(value: string, title?: string): boolean {
   const text = value.trim();
   if (text.length < 2 || text.length > 100) return true;
@@ -41,6 +55,7 @@ export function isInvalidAuthorValue(value: string, title?: string): boolean {
   if (/^(?:(?:\.{2,3}|\u2026)\s*)?\+\s*\d+\s*More$/i.test(text)) return true;
   if (/^(?:[\s\-–—·•]+)?Show\s*Less$/i.test(text)) return true;
   if (/^[\d\s.,;:\-_/()]+$/.test(text)) return true;
+  if (looksLikeProseFragment(text)) return true;
   if (title) {
     const tKey = titleKey(title);
     const aKey = titleKey(text);

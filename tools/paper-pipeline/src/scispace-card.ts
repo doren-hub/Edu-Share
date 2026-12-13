@@ -558,6 +558,9 @@ function looksLikeNonTitleFragment(t: string): boolean {
   if (/^(?:e\.g\.|cf\.)\s*[,;:]?/i.test(t)) return true;
   // Citation tails and journal running headers are not paper titles.
   if (/[,、]\s*$/.test(t)) return true;
+  // 「Performance Max and」のように接続詞・前置詞・冠詞で終わるのは、途中で切れた題名
+  // 大文字の「Vitamin A」「Part A」は正しい題名なので、小文字の機能語だけを対象にする
+  if (/\s(?:and|or|of|the|for|to|in|on|with|by|from|an?)\s*$/.test(t) || /\s&\s*$/.test(t)) return true;
   if (/\b\d+\s*\(\s*\d+\s*\)\s*[:：,]\s*(?:19|20)\d{2}\b/.test(t)) return true;
   if (/^(?:本稿[はでに]|本研究[はでに]|本論文[はでに]|この(?:論文|研究)[はでに])/.test(t)) return true;
   if (/^(?:this|the)\s+(?:paper|study)\s+(?:presents?|examines?|reviews?|investigates?|aims?|discusses?|shows?)\b/i.test(t)) return true;

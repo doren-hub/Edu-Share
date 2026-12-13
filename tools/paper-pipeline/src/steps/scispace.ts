@@ -2,6 +2,7 @@ import type { Page } from "playwright";
 import { assertPageAlive, isTargetClosedError, pageAlive, recoverStuckPage } from "../browser.ts";
 import {
   containsForeignPdf,
+  isolateSciSpaceCardTextKeepLines,
   doiFromHrefOrText,
   extractSciSpaceCardMeta,
   metadataPasteFromCard,
@@ -30,6 +31,8 @@ import {
   descriptionUsable,
 } from "../scispace-card.ts";
 import { isShorterTitle, isValidAuthorName, titleHasPdfContinuation, titleKey, titleLooksTruncated, verifiedReferenceTitle } from "../bibliography.ts";
+import { basename, dirname } from "node:path";
+import { doiSharedWithOtherPapers } from "../audit-dois.ts";
 import { extractPdfText } from "../pdf-text.ts";
 import { looksLikePersonName, parseFirstPageTitleAndAuthor } from "../content-match.ts";
 import { isScannedPdfText, PDF_TITLE_CHECK_PREFIX_CHARS } from "../pdf-grounding.ts";
@@ -930,6 +933,30 @@ export async function filterFilesList(page: Page, folderUrl: string, filename: s
 }
 
 type FilesCardCandidates = { texts: string[]; dois: string[] };
+type FilesCardEntry = { text: string; dois: string[] };
+
+/**
+ * Files 表の祖先要素ごとの候補から、この論文の行だけを残す。
+ * ほかの PDF のファイル名を含む（表全体など広すぎる）候補は、DOI リンクを捨て、文はこの論文の行までに切る。
+ * 1 つの候補に別々の DOI が並ぶ場合もどれがこの論文の DOI か決められないので DOI は使わない。
+ */
+export function selectOwnRowCandidates(entries: FilesCardEntry[], filename: string): FilesCardCandidates {
+  const texts: string[] = [];
+  const dois: string[] = [];
+  for (const e of entries) {
+    if (containsForeignPdf(e.text, filename)) {
+      // 表全体など広すぎる候補: 文はこの論文の行（次のほかの PDF の手前）までに切り、DOI リンクは捨てる
+      const own = isolateSciSpaceCardTextKeepLines(e.text, filename);
+      if (own.trim() && !containsForeignPdf(own, filename)) texts.push(own);
+      continue;
+    }
+    texts.push(e.text);
+    const found = Array.from(new Set(e.dois.map((d) => doiFromHrefOrText(d).toLowerCase()).filter(Boolean)));
+    if (found.length === 1) dois.push(...e.dois.filter((d) => doiFromHrefOrText(d)));
+  }
+  return { texts, dois };
+}
+
 
 async function readFilesRowCardText(page: Page, filename: string): Promise<string> {
   const name = page.getByText(filename, { exact: false }).first();
@@ -938,7 +965,8 @@ async function readFilesRowCardText(page: Page, filename: string): Promise<strin
   if (handle) {
     const band = String(
       await handle
-        .evaluate((el) => {
+        .evaluate((el, fname) => {
+          const own = fname.replace(/\s+/g, "");
           const r = el.getBoundingClientRect();
           const mid = r.top + r.height / 2;
           const seen = new Set<string>();
@@ -952,6 +980,8 @@ async function readFilesRowCardText(page: Page, filename: string): Promise<strin
               if (n.children.length > 4) continue;
               const t = ((n as HTMLElement).innerText || "").replace(/\s+/g, " ").trim();
               if (!t || t.length > 1600 || seen.has(t)) continue;
+              // 表全体のようにほかの PDF のファイル名を含む要素は、ほかの行の文が混ざるので使わない
+              if (/\.pdf/i.test(t.replace(/\s+/g, "").split(own).join(""))) continue;
               seen.add(t);
               parts.push({ x: hr.left, t });
             }
@@ -959,7 +989,7 @@ async function readFilesRowCardText(page: Page, filename: string): Promise<strin
           walk(document);
           parts.sort((a, b) => a.x - b.x || a.t.length - b.t.length);
           return parts.map((p) => p.t).join("\n");
-        })
+        }, filename)
         .catch(() => ""),
     ).trim();
     await handle.dispose().catch(() => undefined);
@@ -995,37 +1025,37 @@ async function readFilesRowCardText(page: Page, filename: string): Promise<strin
   return best.slice(0, 4000);
 }
 
-async function collectFilesCardCandidates(
+export async function collectFilesCardCandidates(
   page: Page,
   filename: string,
   title = "",
 ): Promise<FilesCardCandidates> {
   const stem = filename.replace(/\.pdf$/i, "");
-  const empty: FilesCardCandidates = { texts: [], dois: [] };
-  const fromDom = await Promise.race([
+  const empty: FilesCardEntry[] = [];
+  const fromDom = selectOwnRowCandidates(await Promise.race([
     page
       .evaluate(
         ({ filename: name, stem: st, title: ti }) => {
-          const texts: string[] = [];
-          const dois: string[] = [];
+          const entries: { text: string; dois: string[] }[] = [];
           const seen = new Set<string>();
-          const pushText = (raw: string) => {
-            const t = raw.trim();
-            if (!t || t.length > 8000 || seen.has(t)) return;
-            seen.add(t);
-            texts.push(t.slice(0, 4000));
-          };
-          const pushDois = (root: Element) => {
+          const doisIn = (root: Element) => {
+            const out: string[] = [];
             for (const a of Array.from(root.querySelectorAll("a[href]"))) {
               const href = (a as HTMLAnchorElement).href || "";
-              if (/doi\.org\/10\.|doi:10\./i.test(href)) dois.push(href);
+              if (/doi\.org\/10\.|doi:10\./i.test(href)) out.push(href);
             }
+            return out;
+          };
+          const pushEntry = (root: Element) => {
+            const t = ((root as HTMLElement).innerText ?? "").trim();
+            if (!t || t.length > 8000 || seen.has(t)) return;
+            seen.add(t);
+            entries.push({ text: t.slice(0, 4000), dois: doisIn(root) });
           };
           const walkUp = (el: Element) => {
             let cur: HTMLElement | null = el as HTMLElement;
             for (let i = 0; i < 8 && cur && cur !== document.body; i++) {
-              pushText(cur.innerText ?? "");
-              pushDois(cur);
+              pushEntry(cur);
               cur = cur.parentElement;
             }
           };
@@ -1042,11 +1072,10 @@ async function collectFilesCardCandidates(
           )) {
             const t = ((el as HTMLElement).innerText ?? "").trim();
             if (!t.includes(name) && !(st && t.includes(st)) && !(ti && t.includes(ti))) continue;
-            pushText(t);
-            pushDois(el);
+            pushEntry(el);
           }
 
-          if (texts.length === 0) {
+          if (entries.length === 0) {
             const hay = document.body?.innerText ?? "";
             const idx =
               hay.indexOf(name) >= 0
@@ -1056,19 +1085,19 @@ async function collectFilesCardCandidates(
                   : ti
                     ? hay.indexOf(ti)
                     : -1;
-            if (idx >= 0) pushText(hay.slice(idx, idx + 2500));
+            if (idx >= 0) entries.push({ text: hay.slice(idx, idx + 2500).trim(), dois: [] });
           }
-          return { texts: texts.slice(0, 60), dois: dois.slice(0, 20) };
+          return entries.slice(0, 60);
         },
         { filename, stem, title },
       )
       .catch(() => empty),
-    new Promise<FilesCardCandidates>((resolve) => setTimeout(() => resolve(empty), 5_000)),
-  ]);
+    new Promise<FilesCardEntry[]>((resolve) => setTimeout(() => resolve(empty), 5_000)),
+  ]), filename);
   const row = await readFilesRowCardText(page, filename);
   return {
     texts: [row, ...fromDom.texts].filter((t) => t.trim()),
-    dois: fromDom.dois,
+    dois: fromDom.dois.slice(0, 20),
   };
 }
 
@@ -1232,6 +1261,25 @@ export async function readFilesColumnTldr(page: Page, filename: string): Promise
   return raw;
 }
 
+/**
+ * 別の論文と同じ DOI が付いていて、この PDF 本文では確かめられない DOI を外す（#369 で付いた誤りの補修）。
+ * state.doi は一度入ると上書きされないので、外さないと取り直しても同じ DOI が残る。
+ */
+export function dropUngroundedSharedDoi(state: PaperState, paperDir: string, pdfText: string | undefined): boolean {
+  const doi = state.doi.trim();
+  if (!doi || !pdfText || isDoiGroundedInPdfText(doi, pdfText)) return false;
+  let shared = false;
+  try {
+    shared = doiSharedWithOtherPapers(dirname(paperDir), basename(paperDir), doi);
+  } catch {
+    return false;
+  }
+  if (!shared) return false;
+  warn(`SciSpace: DOI ${doi} はほかの論文にも付いていて、この PDF 本文に無いので外して取り直します`);
+  state.doi = "";
+  return true;
+}
+
 export async function captureSciSpaceCardMeta(
   page: Page,
   opts: { folderUrl: string; filename: string; paperDir: string; state: PaperState; pdfPath?: string },
@@ -1239,6 +1287,7 @@ export async function captureSciSpaceCardMeta(
   const { folderUrl, filename, paperDir, state } = opts;
   const pdfPath = opts.pdfPath || state.inboxPdfPath;
   const pdfText = pdfPath ? await extractPdfText(pdfPath) : undefined;
+  dropUngroundedSharedDoi(state, paperDir, pdfText);
   try {
     if (!(await recoverStuckPage(page))) {
       throw new Error("ブラウザが閉じられています");
@@ -1677,7 +1726,8 @@ export function applyExtractedCard(
   } else if (venueLooksLikeBadSciSpaceCapture(state.venue, card.authors) || looksLikeUnansweredSciSpaceResponse(state.venue)) {
     state.venue = "";
   }
-  const doi = card.doi || dois.map((d) => doiFromHrefOrText(d)).find(Boolean) || "";
+  // Files 表の DOI も個別ページと同じく、この PDF 本文にあるものだけ採用する
+  const doi = [card.doi, ...dois.map((d) => doiFromHrefOrText(d))].find((d) => d && isDoiGroundedInPdfText(d, pdfText)) || "";
   if (doi && !state.doi.trim()) state.doi = doi;
   const filesTldrOpener =
     /^(The paper|This paper|The study|This study|本研究|本論文)\b/i;
