@@ -130,7 +130,7 @@ function parseAnswerIndex(answerRaw: string, options: string[]): number {
   if (!a) return -1;
 
   // NotebookLM クイズ CSV: "D. 204.2 MT"（先頭1文字 + 区切り + 選択肢本文）
-  const letterThenRest = a.match(/^([A-Ea-e])\s*[.)\uFF1A:]\s*(.+)$/);
+  const letterThenRest = a.match(/^([A-Za-z])\s*[.)\uFF1A:]\s*(.+)$/);
   if (letterThenRest) {
     const rest = letterThenRest[2]!.trim();
     if (rest) {
@@ -161,7 +161,7 @@ function parseAnswerIndex(answerRaw: string, options: string[]): number {
  */
 function parseMultiAnswerIndices(answerRaw: string, options: string[]): number[] | null {
   const a = answerRaw.trim();
-  if (!/^[A-Ea-e](?:\s*[,;\u3001\uFF0C\u30FB/]\s*[A-Ea-e])+$/.test(a)) return null;
+  if (!/^[A-Za-z](?:\s*[,;\u3001\uFF0C\u30FB/]\s*[A-Za-z])+$/.test(a)) return null;
   if (options.some((x) => x.trim() === a)) return null;
   const set = new Set<number>();
   for (const part of a.split(/[,;\u3001\uFF0C\u30FB/]/)) {
@@ -173,19 +173,25 @@ function parseMultiAnswerIndices(answerRaw: string, options: string[]): number[]
   return [...set].sort((x, y) => x - y);
 }
 
+/** ヘッダーにある選択肢の列を A から順にすべて読む（列が途切れたところまで。最大 Z）。 */
+function readQuizOptions(r: Record<string, string>): string[] {
+  const options: string[] = [];
+  for (let i = 0; i < 26; i++) {
+    const l = String.fromCharCode(97 + i);
+    const keys = [`option_${l}`, l, `choice_${l}`, `選択肢_${l}`];
+    if (!keys.some((k) => k in r)) break;
+    options.push(pickFirst(r, keys));
+  }
+  return options.filter(Boolean);
+}
+
 function toQuizQuestions(rows: Record<string, string>[]): StoredQuestion[] {
   const out: StoredQuestion[] = [];
   let n = 0;
   for (const r of rows) {
     const prompt = pickFirst(r, ["question", "prompt", "問題", "問い"]);
     if (!prompt) continue;
-    const options = [
-      pickFirst(r, ["option_a", "a", "choice_a", "選択肢_a"]),
-      pickFirst(r, ["option_b", "b", "choice_b", "選択肢_b"]),
-      pickFirst(r, ["option_c", "c", "choice_c", "選択肢_c"]),
-      pickFirst(r, ["option_d", "d", "choice_d", "選択肢_d"]),
-      pickFirst(r, ["option_e", "e", "choice_e", "選択肢_e"]),
-    ].filter(Boolean);
+    const options = readQuizOptions(r);
     if (options.length < 2) continue;
     const answerRaw = pickFirst(r, ["correct_answer", "answer", "正解"]);
     const multi = parseMultiAnswerIndices(answerRaw, options);
