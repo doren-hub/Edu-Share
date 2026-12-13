@@ -334,6 +334,7 @@ const cases: Case[] = [
     reuseSessionCase: true,
     extra: () => ({
       "@/lib/claude-quiz": { stripForClient: (qs: unknown[]) => qs },
+      "@/lib/mc-answer": { shuffleMcOptions: (q: unknown) => q },
       "@/lib/quiz-session-mode": {
         inferQuizSessionMaterialMode: () => "standard",
         inferNotebookLmCsvPoolKindFromQuestions: () => null,
