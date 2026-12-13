@@ -16,6 +16,8 @@ import {
   returnToStudioList,
   runStudioParallel,
   studioArtifactViewerOpen,
+  normalizeQuizQuestions,
+  quizToCsv,
 } from "./notebooklm.ts";
 
 function makeQuizAppData(): string {
@@ -1063,4 +1065,30 @@ test("NotebookLM Studio viewer return and stage transitions", async (t) => {
   } finally {
     await browser.close();
   }
+});
+
+test("クイズの取り出し: 正答の印が複数ある設問は全部の記号をカンマ区切りで書き出す", () => {
+  const qs = normalizeQuizQuestions([
+    {
+      question: "当てはまるものをすべて選びなさい",
+      answerOptions: [
+        { text: "甲", isCorrect: true },
+        { text: "乙", isCorrect: false },
+        { text: "丙", isCorrect: true },
+        { text: "丁", isCorrect: false },
+      ],
+      hint: "二つある",
+    },
+    {
+      question: "一つ選びなさい",
+      answerOptions: [
+        { text: "a", isCorrect: false },
+        { text: "b", isCorrect: true },
+      ],
+    },
+  ]);
+  assert.deepEqual(qs.map((q) => q.correct), ["A,C", "B"]);
+  const csv = quizToCsv(qs);
+  assert.match(csv, /"A,C"/);
+  assert.match(csv.split("\r\n")[2]!, /,B,/);
 });

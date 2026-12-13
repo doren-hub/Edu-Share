@@ -1,6 +1,7 @@
 import type { AnswerMap, StoredQuestion } from "@/lib/types";
 import { essayScoreFromFeedback } from "@/lib/question-performance";
 import { isNotebookLmCsvQuizMcQuestion } from "@/lib/quiz-session-mode";
+import { isMcAnswerCorrect, mcCorrectIndices, mcPickedIndices } from "@/lib/mc-answer";
 
 function essayComment(feedback: unknown, questionId: string): string | null {
   if (!feedback || typeof feedback !== "object") return null;
@@ -128,16 +129,21 @@ export function ResultSessionReview({
 
 function McBlock({ q, answers }: { q: Extract<StoredQuestion, { type: "multiple_choice" }>; answers: AnswerMap }) {
   const picked = answers[q.id];
-  const pickedIdx = typeof picked === "number" ? picked : null;
-  const ok = pickedIdx === q.correctIndex;
+  const pickedSet = new Set(mcPickedIndices(picked, q.options.length));
+  const correctList = mcCorrectIndices(q);
+  const correctSet = new Set(correctList);
+  const multi = correctList.length >= 2;
+  const ok = isMcAnswerCorrect(q, picked);
 
   return (
     <div className="mt-4 space-y-3">
-      <p className="text-xs font-medium text-zinc-600">選択肢と解答</p>
+      <p className="text-xs font-medium text-zinc-600">
+        選択肢と解答{multi ? "（正解は複数・すべて選んで正解）" : ""}
+      </p>
       <ul className="space-y-2">
         {q.options.map((opt, i) => {
-          const isCorrect = i === q.correctIndex;
-          const isPicked = pickedIdx === i;
+          const isCorrect = correctSet.has(i);
+          const isPicked = pickedSet.has(i);
           return (
             <li
               key={i}
@@ -154,7 +160,9 @@ function McBlock({ q, answers }: { q: Extract<StoredQuestion, { type: "multiple_
               </span>
               <span className="min-w-0 flex-1 whitespace-pre-wrap">{opt}</span>
               {isCorrect ? (
-                <span className="shrink-0 text-xs font-medium text-emerald-800">正解</span>
+                <span className="shrink-0 text-xs font-medium text-emerald-800">
+                  {multi && isPicked ? "正解・選択" : multi ? "正解（未選択）" : "正解"}
+                </span>
               ) : null}
               {isPicked && !isCorrect ? (
                 <span className="shrink-0 text-xs font-medium text-red-800">あなたの解答</span>
@@ -165,13 +173,13 @@ function McBlock({ q, answers }: { q: Extract<StoredQuestion, { type: "multiple_
       </ul>
       <p className="text-sm">
         <span className="font-medium text-zinc-700">結果: </span>
-        {pickedIdx === null ? (
+        {pickedSet.size === 0 ? (
           <span className="text-amber-800">未回答</span>
         ) : ok ? (
           <span className="text-emerald-700">正解</span>
         ) : (
           <span className="text-red-700">
-            不正解（正解は {optionLetter(q.correctIndex)}）
+            不正解（正解は {correctList.map(optionLetter).join("・")}）
           </span>
         )}
       </p>

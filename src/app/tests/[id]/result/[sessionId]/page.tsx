@@ -75,6 +75,10 @@ function parseStoredQuestions(raw: unknown): StoredQuestion[] {
         prompt: o.prompt,
         options,
         correctIndex: o.correctIndex,
+        ...(Array.isArray(o.correctIndices) &&
+        o.correctIndices.every((n) => typeof n === "number")
+          ? { correctIndices: o.correctIndices as number[] }
+          : {}),
         notebookLmCsvRationale:
           typeof nbRat === "string" && nbRat.trim() ? nbRat.trim() : undefined,
         notebookLmCsvHint:
