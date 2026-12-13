@@ -34,7 +34,7 @@ export default function TakeQuiz({
   const [err, setErr] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [questions, setQuestions] = useState<ClientQuestion[]>([]);
-  const [answers, setAnswers] = useState<Record<string, number | string>>({});
+  const [answers, setAnswers] = useState<Record<string, number | number[] | string>>({});
   const [submitting, setSubmitting] = useState(false);
   const [csvHintRevealed, setCsvHintRevealed] = useState<Record<string, boolean>>({});
 
@@ -108,6 +108,56 @@ export default function TakeQuiz({
     () => notebookLmCsvPool === "vocab" || !!vocabTestHint,
     [notebookLmCsvPool, vocabTestHint],
   );
+
+  function renderMcOptions(q: Extract<ClientQuestion, { type: "multiple_choice" }>) {
+    const multi = q.multipleAnswers === true;
+    const current = answers[q.id];
+    const picked = Array.isArray(current) ? current : [];
+    return (
+      <div className="mt-4 space-y-2">
+        {multi ? (
+          <p className="text-xs font-medium text-indigo-700">
+            正しいものをすべて選んでください（複数選択）
+          </p>
+        ) : null}
+        {q.options.map((opt, i) => (
+          <label
+            key={`${q.id}-${i}`}
+            className="flex cursor-pointer items-start gap-3 rounded-md border border-zinc-200 px-3 py-2 hover:bg-zinc-50"
+          >
+            {multi ? (
+              <input
+                type="checkbox"
+                name={`${q.id}-${i}`}
+                checked={picked.includes(i)}
+                onChange={(e) => {
+                  const on = e.target.checked;
+                  setAnswers((prev) => {
+                    const before = Array.isArray(prev[q.id]) ? (prev[q.id] as number[]) : [];
+                    const next = on
+                      ? [...new Set([...before, i])].sort((a, b) => a - b)
+                      : before.filter((x) => x !== i);
+                    const copy = { ...prev };
+                    if (next.length) copy[q.id] = next;
+                    else delete copy[q.id];
+                    return copy;
+                  });
+                }}
+              />
+            ) : (
+              <input
+                type="radio"
+                name={q.id}
+                checked={current === i}
+                onChange={() => setAnswers((prev) => ({ ...prev, [q.id]: i }))}
+              />
+            )}
+            <span className="text-sm text-zinc-800">{opt}</span>
+          </label>
+        ))}
+      </div>
+    );
+  }
 
   async function submit() {
     if (!sessionId) return;
@@ -243,24 +293,7 @@ export default function TakeQuiz({
 
             {q.type === "multiple_choice" && q.notebookLmCsvHint?.trim() ? (
               <>
-                <div className="mt-4 space-y-2">
-                  {q.options.map((opt, i) => (
-                    <label
-                      key={`${q.id}-${i}`}
-                      className="flex cursor-pointer items-start gap-3 rounded-md border border-zinc-200 px-3 py-2 hover:bg-zinc-50"
-                    >
-                      <input
-                        type="radio"
-                        name={q.id}
-                        checked={answers[q.id] === i}
-                        onChange={() =>
-                          setAnswers((prev) => ({ ...prev, [q.id]: i }))
-                        }
-                      />
-                      <span className="text-sm text-zinc-800">{opt}</span>
-                    </label>
-                  ))}
-                </div>
+                {renderMcOptions(q)}
                 <div className="mt-4">
                   {!csvHintRevealed[q.id] ? (
                     <button
@@ -283,24 +316,7 @@ export default function TakeQuiz({
                 </div>
               </>
             ) : q.type === "multiple_choice" ? (
-              <div className="mt-4 space-y-2">
-                {q.options.map((opt, i) => (
-                  <label
-                    key={`${q.id}-${i}`}
-                    className="flex cursor-pointer items-start gap-3 rounded-md border border-zinc-200 px-3 py-2 hover:bg-zinc-50"
-                  >
-                    <input
-                      type="radio"
-                      name={q.id}
-                      checked={answers[q.id] === i}
-                      onChange={() =>
-                        setAnswers((prev) => ({ ...prev, [q.id]: i }))
-                      }
-                    />
-                    <span className="text-sm text-zinc-800">{opt}</span>
-                  </label>
-                ))}
-              </div>
+              renderMcOptions(q)
             ) : (
               <textarea
                 maxLength={MAX_QUIZ_ANSWER_LENGTH}
