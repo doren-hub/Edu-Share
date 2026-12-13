@@ -128,3 +128,23 @@ test("結果画面の読み戻し: 保存済みの複数正答・番号の配列
   assert.equal(isStoredQuestionLike(multi), true);
   assert.equal(isStoredQuestionLike({ ...multi, correctIndices: "x" }), false);
 });
+
+test("NotebookLM の quiz.csv: 6 択（Option F まで）をすべて読み、正答が F でも取り込む", () => {
+  const csv = [
+    "Question,Option A,Option B,Option C,Option D,Option E,Option F,Correct Answer",
+    "六択の最後が正答,甲,乙,丙,丁,戊,己,F. 己",
+    "六択の記号だけ,甲,乙,丙,丁,戊,己,F",
+    "六択の複数,甲,乙,丙,丁,戊,己,\"A,F\"",
+    "四択,甲,乙,丙,丁,,,B",
+  ].join("\n");
+  const { questions } = parseNotebookLmCsv(csv);
+  const byPrompt = new Map(questions.map((q) => [q.prompt, q as MultipleChoiceQuestion]));
+  const a = byPrompt.get("六択の最後が正答")!;
+  assert.equal(a.options.length, 6);
+  assert.equal(a.correctIndex, 5);
+  assert.equal(byPrompt.get("六択の記号だけ")!.correctIndex, 5);
+  assert.deepEqual(byPrompt.get("六択の複数")!.correctIndices, [0, 5]);
+  const d = byPrompt.get("四択")!;
+  assert.equal(d.options.length, 4);
+  assert.equal(d.correctIndex, 1);
+});
