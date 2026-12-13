@@ -286,7 +286,7 @@ test("ensureIndustry: 業界が空になったときは state.industry に「業
   }
 });
 
-function otherIndustryPage(initial: string, otherText: string) {
+function otherIndustryPage(initial: string, otherText: string, authorOtherText = "") {
   let selected = initial;
   const calls: unknown[] = [];
   const fakeSelect = {
@@ -305,7 +305,15 @@ function otherIndustryPage(initial: string, otherText: string) {
     locator: (sel: string) => {
       if (sel === "#paper-industry") return fakeSelect;
       if (sel === "label") {
-        return { filter: () => ({ first: () => ({ locator: () => ({ inputValue: async () => otherText }) }) }) };
+        return {
+          filter: ({ hasText }: { hasText: string }) => ({
+            first: () => ({
+              locator: () => ({
+                inputValue: async () => (hasText.startsWith("業界 1") ? otherText : authorOtherText),
+              }),
+            }),
+          }),
+        };
       }
       throw new Error(`Unexpected selector: ${sel}`);
     },
@@ -318,6 +326,19 @@ test("ensureIndustry: 判定できず「その他」で内容欄が空なら業�
   try {
     const state = emptyState({ filename: "x.pdf", inboxPdfPath: "", paperDir: root });
     const { page, getSelected } = otherIndustryPage("その他", "");
+    await ensureIndustry(page, "Unrelated and uncategorized generic document", state);
+    assert.equal(getSelected(), "");
+    assert.equal(state.industry, "業界未判定");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("ensureIndustry: 著者欄の「その他の内容」だけに文字があっても業界欄は未選択へ戻す", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ensure-industry-other-author-"));
+  try {
+    const state = emptyState({ filename: "x.pdf", inboxPdfPath: "", paperDir: root });
+    const { page, getSelected } = otherIndustryPage("その他", "", "山田 太郎");
     await ensureIndustry(page, "Unrelated and uncategorized generic document", state);
     assert.equal(getSelected(), "");
     assert.equal(state.industry, "業界未判定");

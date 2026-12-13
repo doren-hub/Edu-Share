@@ -324,15 +324,15 @@ export async function ensureIndustry(page: Page, haystack: string, state?: Paper
   if (current.trim()) {
     const otherText = await page
       .locator("label")
-      .filter({ hasText: "（その他の内容）" })
+      .filter({ hasText: "業界 1（その他の内容）" })
       .first()
       .locator("input")
       .inputValue()
       .catch(() => "");
-    if (otherText.trim() || current.trim().startsWith("その他（")) {
-      log(`業界（その他の内容を維持）: ${otherText.trim() || current.trim()}`);
+    if (otherText.trim()) {
+      log(`業界（その他の内容を維持）: ${otherText.trim()}`);
       if (state) {
-        state.industry = otherText.trim() ? `その他（${otherText.trim()}）` : current.trim();
+        state.industry = `その他（${otherText.trim()}）`;
         if (state.paperDir) saveState(state);
       }
       return;
