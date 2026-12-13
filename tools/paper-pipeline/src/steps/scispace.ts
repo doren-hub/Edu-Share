@@ -17,7 +17,7 @@ import {
   replaceYearAuthorLine,
   stripTldrSnippetNumbers,
   titleLooksLikeFilename,
-  titleLooksLikeBadSciSpaceCapture,
+  titleRejectedAsNonTitle,
   venueLooksLikeBadSciSpaceCapture,
   looksLikePublisherOrPaywall,
   looksLikeUnansweredSciSpaceResponse,
@@ -1639,16 +1639,14 @@ export function applyExtractedCard(
     !looksLikeSciSpaceNav(card.title) &&
     !looksLikeUnansweredSciSpaceResponse(card.title) &&
     !titleLooksLikeFilename(card.title, filename) &&
-    !titleLooksLikeBadSciSpaceCapture(card.title) &&
-    !looksLikeCitationTitle(card.title) &&
-    !looksLikeVenueLine(card.title) &&
+    !titleRejectedAsNonTitle(card.title) &&
     !isDummySciSpacePaste(card.title) &&
     !isDummySciSpacePaste(card.authors) &&
     !looksLikeUnansweredSciSpaceResponse(card.authors) &&
     titleGrounded
   ) {
     if (!isShorterTitle(card.title, state.title) &&
-        (!state.title || titleLooksLikeFilename(state.title, filename) || titleLooksLikeBadSciSpaceCapture(state.title) ||
+        (!state.title || titleLooksLikeFilename(state.title, filename) || titleRejectedAsNonTitle(state.title) ||
           (isShorterTitle(state.title, card.title) && pdfText !== undefined && isTitleGroundedInPdfText(card.title, pdfText)))) {
       state.title = card.title;
     }
@@ -1657,7 +1655,7 @@ export function applyExtractedCard(
     if (
       !state.title ||
       isDummySciSpacePaste(state.title) ||
-      titleLooksLikeBadSciSpaceCapture(state.title) ||
+      titleRejectedAsNonTitle(state.title) ||
       looksLikeUnansweredSciSpaceResponse(state.title) ||
       (pdfText !== undefined && !isTitleGroundedInPdfText(state.title, pdfText))
     ) {
@@ -1847,8 +1845,8 @@ export async function fillMetaFromRecordPage(
 
 export function usableRecordTitle(title: string, filename: string): boolean {
   return Boolean(title.trim()) && !titleLooksLikeFilename(title, filename) &&
-    !titleLooksLikeBadSciSpaceCapture(title) && !looksLikeSciSpaceNav(title) &&
-    !looksLikeCitationTitle(title) && !looksLikeVenueLine(title) && !isDummySciSpacePaste(title) &&
+    !titleRejectedAsNonTitle(title) && !looksLikeSciSpaceNav(title) &&
+    !isDummySciSpacePaste(title) &&
     !looksLikeUrlOrDomain(title);
 }
 
