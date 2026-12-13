@@ -574,6 +574,7 @@ export function stripForClient(questions: StoredQuestion[]): ClientQuestion[] {
       const {
         correctIndex: _c,
         correctIndices: _ci,
+        originalOptionOrder: _oo,
         sourceExcerpt: _s,
         sourcePdfPage: _p,
         sourceOriginalText: _o,

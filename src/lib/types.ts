@@ -48,6 +48,11 @@ export type MultipleChoiceQuestion = {
    * 単一正答の設問・旧データには無い。判定は mc-answer.ts の関数を使う。
    */
   correctIndices?: number[];
+  /**
+   * 出題時に選択肢を並べ替えたときの、元の並びへの対応（現在の i 番目 = 元の originalOptionOrder[i] 番目）。
+   * 設問の識別キー（成績の集計）を並べ替えの前後で変えないためだけに使う。受験画面には送らない。
+   */
+  originalOptionOrder?: number[];
   /** NotebookLM クイズ CSV の Rationale 列（受験・結果では「解説」として表示） */
   notebookLmCsvRationale?: string;
   /** NotebookLM クイズ CSV の Hint 列（ヒント操作で表示） */
@@ -82,6 +87,7 @@ export type ClientQuestion =
       MultipleChoiceQuestion,
       | "correctIndex"
       | "correctIndices"
+      | "originalOptionOrder"
       | "sourceExcerpt"
       | "sourcePdfPage"
       | "sourceOriginalText"
