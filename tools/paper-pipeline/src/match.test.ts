@@ -197,6 +197,7 @@ test("pickPaperIndustry: 旧選択肢・自由入力値・その他を返さな�
     assert.equal(pickPaperIndustry([option, "その他"], option), "");
   }
   assert.equal(isOtherIndustryValue("その他（Home）"), true);
+  assert.equal(pickPaperIndustry(["その他", "その他（Home）"], "その他 other misc"), "");
   assert.equal(pickPaperIndustry([], "robot"), "");
   assert.equal(pickPaperIndustry(["教育・研究", "ロボティクス"], "robot research"), "ロボティクス");
 });

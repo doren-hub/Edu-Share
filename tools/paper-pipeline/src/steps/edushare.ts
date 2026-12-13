@@ -320,6 +320,27 @@ export async function ensureIndustry(page: Page, haystack: string, state?: Paper
     }
     return;
   }
+  // 自動入力が「その他」を選んでいるとき、内容欄に文字があればそのまま使う。空なら Edu Share に断られるので未選択へ戻す。
+  if (current.trim()) {
+    const otherText = await page
+      .locator("label")
+      .filter({ hasText: "業界 1（その他の内容）" })
+      .first()
+      .locator("input")
+      .inputValue()
+      .catch(() => "");
+    if (otherText.trim()) {
+      log(`業界（その他の内容を維持）: ${otherText.trim()}`);
+      if (state) {
+        state.industry = `その他（${otherText.trim()}）`;
+        if (state.paperDir) saveState(state);
+      }
+      return;
+    }
+    await select.selectOption({ value: "" }).catch(async () => {
+      await select.selectOption({ label: "選択してください" });
+    });
+  }
   warn("業界を自動判定できませんでした。空のままアップロードします");
   if (state) {
     state.industry = "業界未判定";
