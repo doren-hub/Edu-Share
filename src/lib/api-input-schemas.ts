@@ -154,7 +154,7 @@ export const quizSubmitSchema = z.object({
     z.string().max(MAX_QUIZ_ANSWER_KEY_LENGTH),
     z.union([
       z.number(),
-      // 複数正答（すべて選べ）の設問。選択肢は最大 5 つ（A〜E）
+      // 複数正答（すべて選べ）の設問。範囲外の番号は採点で無視する
       z.array(z.number().int().min(0).max(9)).max(10),
       z.string().max(MAX_QUIZ_ANSWER_LENGTH),
     ]),

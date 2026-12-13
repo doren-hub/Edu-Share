@@ -1,4 +1,4 @@
-import type { MultipleChoiceQuestion } from "./types.ts";
+import type { AnswerMap, MultipleChoiceQuestion } from "./types.ts";
 
 type McCorrectFields = Pick<MultipleChoiceQuestion, "options" | "correctIndex" | "correctIndices">;
 
@@ -49,4 +49,27 @@ export function isMcAnswerCorrect(q: McCorrectFields, answer: unknown): boolean 
   if (answer.length !== correct.length) return false;
   const picked = mcPickedIndices(answer, q.options.length);
   return picked.length === correct.length && picked.every((n, i) => n === correct[i]);
+}
+
+/** 保存済み設問の correctIndices を読み戻す（整数の配列のときだけ残す） */
+export function parseCorrectIndicesField(raw: unknown): { correctIndices?: number[] } {
+  if (Array.isArray(raw) && raw.length > 0 && raw.every((n) => Number.isInteger(n))) {
+    return { correctIndices: raw as number[] };
+  }
+  return {};
+}
+
+/**
+ * 保存済みの回答（answers_json）を読み戻す。
+ * 選択式の番号・番号の配列（複数正答）・記述式の文字列だけを残す。
+ */
+export function parseStoredAnswers(raw: unknown): AnswerMap {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: AnswerMap = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === "number" && Number.isFinite(v)) out[k] = v;
+    else if (typeof v === "string") out[k] = v;
+    else if (Array.isArray(v) && v.every((n) => Number.isInteger(n))) out[k] = v as number[];
+  }
+  return out;
 }

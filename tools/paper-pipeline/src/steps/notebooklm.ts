@@ -2309,10 +2309,13 @@ function dumpStudioAppData(destPath: string, kind: string, data: unknown): void 
 function saveQuizSourceData(destPath: string, data: unknown): void {
   try {
     const text = JSON.stringify(data);
-    if (text.length > 5_000_000) return;
+    if (text.length > 5_000_000) {
+      warn(`クイズの元データが大きいので残しません（${text.length} 文字）`);
+      return;
+    }
     writeFileSync(join(dirname(destPath), "quiz-app-data.json"), text, "utf8");
-  } catch {
-    /* 確認用。書けなくても続行 */
+  } catch (e) {
+    warn(`クイズの元データを残せませんでした: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
 

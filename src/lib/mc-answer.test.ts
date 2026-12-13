@@ -2,7 +2,15 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { quizSubmitSchema } from "./api-input-schemas.ts";
 import { gradeWithClaude, stripForClient, type QuizAnthropicClient } from "./claude-quiz.ts";
-import { isMcAnswerCorrect, isMultiAnswerMc, mcCorrectIndices, mcPickedIndices } from "./mc-answer.ts";
+import {
+  isMcAnswerCorrect,
+  isMultiAnswerMc,
+  mcCorrectIndices,
+  mcPickedIndices,
+  parseCorrectIndicesField,
+  parseStoredAnswers,
+} from "./mc-answer.ts";
+import { isStoredQuestionLike } from "./is-stored-question.ts";
 import { parseNotebookLmCsv } from "./notebooklm-csv.ts";
 import { buildQuestionPerformanceAttempts } from "./question-performance.ts";
 import type { MultipleChoiceQuestion, StoredQuestion } from "./types.ts";
@@ -107,4 +115,16 @@ test("提出の入力: 番号の配列を受け付け、整数以外・長すぎ
   assert.equal(quizSubmitSchema.safeParse({ answers: { m1: [0.5] } }).success, false);
   assert.equal(quizSubmitSchema.safeParse({ answers: { m1: ["0"] } }).success, false);
   assert.equal(quizSubmitSchema.safeParse({ answers: { m1: new Array(11).fill(0) } }).success, false);
+});
+
+test("結果画面の読み戻し: 保存済みの複数正答・番号の配列の回答を落とさない", () => {
+  const answers = parseStoredAnswers({ m1: [0, 2], s1: 1, e1: "文", bad: [0.5], nul: null });
+  assert.deepEqual(answers, { m1: [0, 2], s1: 1, e1: "文" });
+  assert.deepEqual(parseCorrectIndicesField([0, 2]), { correctIndices: [0, 2] });
+  assert.deepEqual(parseCorrectIndicesField(["0"]), {});
+  assert.deepEqual(parseCorrectIndicesField(undefined), {});
+  const restored = { ...single, ...parseCorrectIndicesField(multi.correctIndices), correctIndex: 0, options: multi.options };
+  assert.equal(isMcAnswerCorrect(restored, answers.m1), true);
+  assert.equal(isStoredQuestionLike(multi), true);
+  assert.equal(isStoredQuestionLike({ ...multi, correctIndices: "x" }), false);
 });
