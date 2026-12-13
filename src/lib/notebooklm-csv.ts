@@ -155,6 +155,24 @@ function parseAnswerIndex(answerRaw: string, options: string[]): number {
   return byValue;
 }
 
+/**
+ * 正答欄が「A,C」「A, C」「A;C」「A、C」「A・C」のような複数の記号なら、その番号（昇順・重複なし）を返す。
+ * 「すべて選べ」型の設問用。選択肢の本文と完全に一致する値や、有効な番号が 2 つ未満なら null。
+ */
+function parseMultiAnswerIndices(answerRaw: string, options: string[]): number[] | null {
+  const a = answerRaw.trim();
+  if (!/^[A-Ea-e](?:\s*[,;\u3001\uFF0C\u30FB/]\s*[A-Ea-e])+$/.test(a)) return null;
+  if (options.some((x) => x.trim() === a)) return null;
+  const set = new Set<number>();
+  for (const part of a.split(/[,;\u3001\uFF0C\u30FB/]/)) {
+    const n = part.trim().toUpperCase().charCodeAt(0) - "A".charCodeAt(0);
+    if (n < 0 || n >= options.length) return null;
+    set.add(n);
+  }
+  if (set.size < 2) return null;
+  return [...set].sort((x, y) => x - y);
+}
+
 function toQuizQuestions(rows: Record<string, string>[]): StoredQuestion[] {
   const out: StoredQuestion[] = [];
   let n = 0;
@@ -170,7 +188,8 @@ function toQuizQuestions(rows: Record<string, string>[]): StoredQuestion[] {
     ].filter(Boolean);
     if (options.length < 2) continue;
     const answerRaw = pickFirst(r, ["correct_answer", "answer", "正解"]);
-    const correctIndex = parseAnswerIndex(answerRaw, options);
+    const multi = parseMultiAnswerIndices(answerRaw, options);
+    const correctIndex = multi ? multi[0]! : parseAnswerIndex(answerRaw, options);
     if (correctIndex < 0) continue;
     const rationaleRaw = pickNotebookLmRationaleCell(r);
     const rationale = rationaleRaw || undefined;
@@ -182,6 +201,7 @@ function toQuizQuestions(rows: Record<string, string>[]): StoredQuestion[] {
       prompt,
       options,
       correctIndex,
+      ...(multi ? { correctIndices: multi } : {}),
       ...(rationale ? { notebookLmCsvRationale: rationale } : {}),
       ...(hint ? { notebookLmCsvHint: hint } : {}),
     });

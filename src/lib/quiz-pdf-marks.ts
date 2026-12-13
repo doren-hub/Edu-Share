@@ -1,5 +1,6 @@
 import type { AnswerMap, SourcePdfHighlightRect, StoredQuestion } from "@/lib/types";
 import { essayScoreFromFeedback } from "@/lib/question-performance";
+import { isMcAnswerCorrect } from "./mc-answer.ts";
 
 const ESSAY_PASS = 6;
 
@@ -111,8 +112,7 @@ export function buildPdfMarkItems(params: {
 
     let correct = false;
     if (q.type === "multiple_choice") {
-      const a = answers[q.id];
-      correct = typeof a === "number" && a === q.correctIndex;
+      correct = isMcAnswerCorrect(q, answers[q.id]);
     } else if (q.type === "essay") {
       const s = essayScoreFromFeedback(params.feedback, q.id);
       correct = s !== null && s >= ESSAY_PASS;

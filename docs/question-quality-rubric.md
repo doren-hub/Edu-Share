@@ -1,6 +1,6 @@
 # 問題生成の品質ルーブリック v1
 
-対象は `src/lib/claude-quiz.ts` の `generateQuizFromContext` が作る日本語の選択式・記述式問題。プロンプトやモデルを変更したとき、同じ資料と物差しで比較するための人手評価である。CSV取り込み、回答の自動採点精度、PDF抽出品質は対象外。
+対象は `src/lib/claude-quiz.ts` の `generateQuizFromContext` が作る日本語の選択式・記述式問題。プロンプトやモデルを変更したとき、同じ資料と物差しで比較するための人手評価である。CSV取り込み（NotebookLM 由来の問題は [物差し v2](question-quality-rubric-notebooklm.md)）、回答の自動採点精度、PDF抽出品質は対象外。
 
 固定資料・入力・生成原文・初回採点は [question-quality](question-quality/) と [基準線](question-quality/baseline.md) に置く。資料は自作の架空教材であり、実在する研究や制度を説明するものではない。本番のDB、R2、PDF、個人情報を使用しない。
 

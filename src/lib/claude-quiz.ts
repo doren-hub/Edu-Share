@@ -8,6 +8,7 @@ import type { AnswerMap, ClientQuestion, StoredQuestion } from "@/lib/types";
 import { csvMcHintTextForStripClient } from "./notebooklm-csv.ts";
 import type { QuizContextChunk } from "@/lib/quiz-chunk-coverage";
 import { excerptAppearsInJoined } from "./source-excerpt.ts";
+import { isMcAnswerCorrect, isMultiAnswerMc } from "./mc-answer.ts";
 
 /** カンマ区切りで複数指定可（先頭から試し、503 等はリトライ後に次へ）。未設定時は 2.5 のみ。 */
 export function geminiModelCandidates(): string[] {
@@ -572,6 +573,7 @@ export function stripForClient(questions: StoredQuestion[]): ClientQuestion[] {
       const hintText = csvMcHintTextForStripClient(q);
       const {
         correctIndex: _c,
+        correctIndices: _ci,
         sourceExcerpt: _s,
         sourcePdfPage: _p,
         sourceOriginalText: _o,
@@ -584,6 +586,7 @@ export function stripForClient(questions: StoredQuestion[]): ClientQuestion[] {
       return {
         ...rest,
         ...(hintText ? { notebookLmCsvHint: hintText } : {}),
+        ...(isMultiAnswerMc(q) ? { multipleAnswers: true as const } : {}),
       };
     }
     const {
@@ -616,7 +619,7 @@ export async function gradeWithClaude(params: {
     if (q.type !== "multiple_choice") continue;
     mcTotal += 1;
     const a = params.answers[q.id];
-    if (typeof a === "number" && a === q.correctIndex) mcCorrect += 1;
+    if (isMcAnswerCorrect(q, a)) mcCorrect += 1;
   }
 
   const essays = params.questions.filter((q) => q.type === "essay");

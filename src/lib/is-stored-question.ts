@@ -11,7 +11,10 @@ export function isStoredQuestionLike(x: unknown): x is StoredQuestion {
       Array.isArray(opts) &&
       opts.length >= 2 &&
       opts.every((t) => typeof t === "string") &&
-      typeof o.correctIndex === "number"
+      typeof o.correctIndex === "number" &&
+      (o.correctIndices === undefined ||
+        (Array.isArray(o.correctIndices) &&
+          o.correctIndices.every((n) => Number.isInteger(n))))
     );
   }
   if (o.type === "essay") {

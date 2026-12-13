@@ -2096,13 +2096,14 @@ function pickText(obj: Record<string, unknown>, keys: string[]): string {
 type ExtractedQuiz = {
   question: string;
   options: string[];
+  /** 正答の記号。複数正答（すべて選べ）は「A,C」のようにカンマ区切り */
   correct: string;
   hint: string;
 };
 
 type ExtractedCard = { front: string; back: string };
 
-function normalizeQuizQuestions(arr: unknown[]): ExtractedQuiz[] {
+export function normalizeQuizQuestions(arr: unknown[]): ExtractedQuiz[] {
   const out: ExtractedQuiz[] = [];
   for (const item of arr) {
     if (!item || typeof item !== "object") continue;
@@ -2141,12 +2142,14 @@ function normalizeQuizQuestions(arr: unknown[]): ExtractedQuiz[] {
         }
       }
     }
-    const ci = options.findIndex((x) => x.correct);
-    if (ci < 0) continue;
+    const correctLetters = options.flatMap((x, i) =>
+      x.correct ? [String.fromCharCode(65 + i)] : [],
+    );
+    if (correctLetters.length === 0) continue;
     out.push({
       question: stem,
       options: options.map((x) => x.text),
-      correct: String.fromCharCode(65 + ci),
+      correct: correctLetters.join(","),
       hint: pickText(q, ["hint", "hintText", "clue", "tip"]),
     });
   }
@@ -2222,7 +2225,7 @@ function walkFindCards(data: unknown, depth = 0): ExtractedCard[] {
   return [];
 }
 
-function quizToCsv(questions: ExtractedQuiz[]): string {
+export function quizToCsv(questions: ExtractedQuiz[]): string {
   const maxOpt = Math.max(4, ...questions.map((q) => q.options.length));
   const head = ["Question"];
   for (let i = 0; i < maxOpt; i++) head.push(`Option ${String.fromCharCode(65 + i)}`);
@@ -2299,6 +2302,23 @@ function dumpStudioAppData(destPath: string, kind: string, data: unknown): void 
   }
 }
 
+/**
+ * クイズの元データ（ビューアの data-app-data）を quiz.csv の隣に残す。
+ * 正答の印（isCorrect など）が CSV に正しく移ったかを後から確かめるため。
+ */
+function saveQuizSourceData(destPath: string, data: unknown): void {
+  try {
+    const text = JSON.stringify(data);
+    if (text.length > 5_000_000) {
+      warn(`クイズの元データが大きいので残しません（${text.length} 文字）`);
+      return;
+    }
+    writeFileSync(join(dirname(destPath), "quiz-app-data.json"), text, "utf8");
+  } catch (e) {
+    warn(`クイズの元データを残せませんでした: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
 async function saveStudioArtifactCsv(
   page: Page,
   destPath: string,
@@ -2319,6 +2339,7 @@ async function saveStudioArtifactCsv(
         throw new Error(`クイズの選択問題が足りません（${questions.length} 問）`);
       }
       writeFileSync(destPath, quizToCsv(questions), "utf8");
+      saveQuizSourceData(destPath, data);
     } else {
       const cards = walkFindCards(data);
       if (cards.length < 3) {

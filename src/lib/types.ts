@@ -41,7 +41,13 @@ export type MultipleChoiceQuestion = {
   type: "multiple_choice";
   prompt: string;
   options: string[];
+  /** 正答の番号（0 始まり）。複数正答の設問では correctIndices の先頭と同じ */
   correctIndex: number;
+  /**
+   * 「すべて選べ」型で正答が 2 つ以上あるときだけ持つ（0 始まり・昇順）。
+   * 単一正答の設問・旧データには無い。判定は mc-answer.ts の関数を使う。
+   */
+  correctIndices?: number[];
   /** NotebookLM クイズ CSV の Rationale 列（受験・結果では「解説」として表示） */
   notebookLmCsvRationale?: string;
   /** NotebookLM クイズ CSV の Hint 列（ヒント操作で表示） */
@@ -72,9 +78,10 @@ export type EssayQuestion = {
 export type StoredQuestion = MultipleChoiceQuestion | EssayQuestion;
 
 export type ClientQuestion =
-  | Omit<
+  | (Omit<
       MultipleChoiceQuestion,
       | "correctIndex"
+      | "correctIndices"
       | "sourceExcerpt"
       | "sourcePdfPage"
       | "sourceOriginalText"
@@ -82,11 +89,15 @@ export type ClientQuestion =
       | "sourcePdfHighlightMeta"
       /** 解説は結果画面のみ。受験 API では送らない */
       | "notebookLmCsvRationale"
-    >
+    > & {
+      /** 正答が 2 つ以上ある（受験画面で複数選べるようにする）。正答の数は送らない */
+      multipleAnswers?: true;
+    })
   | Pick<EssayQuestion, "id" | "type" | "prompt">;
 
 export type QuizGeneration = {
   questions: StoredQuestion[];
 };
 
-export type AnswerMap = Record<string, number | string>;
+/** 選択式は番号（単一正答）または番号の配列（複数正答）、記述式は文字列 */
+export type AnswerMap = Record<string, number | number[] | string>;

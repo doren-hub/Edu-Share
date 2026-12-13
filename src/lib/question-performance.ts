@@ -1,5 +1,6 @@
 import { createHash } from "crypto";
 import type { AnswerMap, StoredQuestion } from "@/lib/types";
+import { isMcAnswerCorrect } from "./mc-answer.ts";
 
 const ESSAY_PASS_SCORE = 6;
 
@@ -78,8 +79,7 @@ export function buildQuestionPerformanceAttempts(params: {
     const excerpt = excerptForPerformanceUi(q);
     let correct = false;
     if (q.type === "multiple_choice") {
-      const a = answers[q.id];
-      correct = typeof a === "number" && a === q.correctIndex;
+      correct = isMcAnswerCorrect(q, answers[q.id]);
     } else {
       const s = essayScoreFromFeedback(feedback, q.id);
       correct = s !== null && s >= ESSAY_PASS_SCORE;

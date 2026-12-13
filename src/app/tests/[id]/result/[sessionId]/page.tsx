@@ -5,12 +5,12 @@ import { createClient } from "@/lib/supabase/server";
 import { QuizSessionPdfAnnotator } from "@/components/QuizSessionPdfAnnotator";
 import { buildPdfMarkItems } from "@/lib/quiz-pdf-marks";
 import type {
-  AnswerMap,
   SourcePdfHighlightMeta,
   SourcePdfHighlightRect,
   StoredQuestion,
 } from "@/lib/types";
 import { inferQuizSessionMaterialMode } from "@/lib/quiz-session-mode";
+import { parseCorrectIndicesField, parseStoredAnswers } from "@/lib/mc-answer";
 
 function sessionIsNotebookLmCsvMode(session: {
   questions_json: unknown;
@@ -75,6 +75,7 @@ function parseStoredQuestions(raw: unknown): StoredQuestion[] {
         prompt: o.prompt,
         options,
         correctIndex: o.correctIndex,
+        ...parseCorrectIndicesField(o.correctIndices),
         notebookLmCsvRationale:
           typeof nbRat === "string" && nbRat.trim() ? nbRat.trim() : undefined,
         notebookLmCsvHint:
@@ -103,16 +104,6 @@ function parseStoredQuestions(raw: unknown): StoredQuestion[] {
         sourcePdfHighlightMeta: parseHighlightMeta(o.sourcePdfHighlightMeta),
       });
     }
-  }
-  return out;
-}
-
-function parseAnswersJson(raw: unknown): AnswerMap {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
-  const out: AnswerMap = {};
-  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (typeof v === "number" && Number.isFinite(v)) out[k] = v;
-    else if (typeof v === "string") out[k] = v;
   }
   return out;
 }
@@ -155,7 +146,7 @@ export default async function ResultPage({
     : [];
 
   const reviewQuestions = parseStoredQuestions(session.questions_json);
-  const reviewAnswers = parseAnswersJson(session.answers_json);
+  const reviewAnswers = parseStoredAnswers(session.answers_json);
 
   return (
     <div className="space-y-8">
