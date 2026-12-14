@@ -131,11 +131,32 @@ function loadWorkPaper(workDir: string, name: string): { state: PaperState; pape
   return { state: loadState(paperDir, fallback), paperDir };
 }
 
-function workPdfPath(state: PaperState): string | undefined {
-  const absPath = existsSync(state.inboxPdfPath)
-    ? state.inboxPdfPath
-    : join(state.paperDir, state.filename);
-  return existsSync(absPath) ? absPath : undefined;
+function isRegularFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** 実在する通常の PDF ファイルのパスを選ぶ（inbox 記録 → 作業フォルダの順） */
+export function resolvePaperPdfPath(
+  state: Pick<PaperState, "inboxPdfPath" | "filename">,
+  paperDir: string,
+): string | undefined {
+  if (typeof state.inboxPdfPath === "string" && state.inboxPdfPath.trim() !== "") {
+    if (isRegularFile(state.inboxPdfPath)) return state.inboxPdfPath;
+  }
+  if (
+    typeof state.filename === "string" &&
+    state.filename.trim() !== "" &&
+    typeof paperDir === "string" &&
+    paperDir.trim() !== ""
+  ) {
+    const workPath = join(paperDir, state.filename);
+    if (isRegularFile(workPath)) return workPath;
+  }
+  return undefined;
 }
 
 function toInboxPdf(state: PaperState, absPath: string): InboxPdf {
@@ -210,7 +231,7 @@ export function listVideoRepairPdfs(workDir: string, onlyFilename = ""): InboxPd
     if (onlyFilename && state.filename !== onlyFilename) continue;
     if (hasDoneMarker(state.paperDir) && archivedDone(state)) continue;
     if (!needsLocalVideoFile(state)) continue;
-    const absPath = workPdfPath(state);
+    const absPath = resolvePaperPdfPath(state, state.paperDir);
     if (!absPath) continue;
     out.push(toInboxPdf(state, absPath));
   }
@@ -232,7 +253,7 @@ export function listRawPasteRepairPdfs(workDir: string, onlyFilename = ""): Inbo
     ) {
       continue;
     }
-    const absPath = workPdfPath(state);
+    const absPath = resolvePaperPdfPath(state, state.paperDir);
     if (!absPath) continue;
     out.push(toInboxPdf(state, absPath));
   }
@@ -253,7 +274,7 @@ export function listEduMaterialRepairPdfs(
     if (hasDoneMarker(state.paperDir) && archivedDone(state)) continue;
     if (!hasDoneMarker(state.paperDir) && !state.eduShareTestId) continue;
     if (missingEduUploads(state, selected).length === 0) continue;
-    const absPath = workPdfPath(state);
+    const absPath = resolvePaperPdfPath(state, state.paperDir);
     if (!absPath) continue;
     out.push(toInboxPdf(state, absPath));
   }
@@ -267,7 +288,7 @@ export function listWorkPdfs(workDir: string, onlyFilename: string): InboxPdf[] 
   for (const name of listWorkDirs(workDir)) {
     const { state } = loadWorkPaper(workDir, name);
     if (state.filename !== onlyFilename) continue;
-    const absPath = workPdfPath(state);
+    const absPath = resolvePaperPdfPath(state, state.paperDir);
     if (!absPath) continue;
     out.push(toInboxPdf(state, absPath));
   }
@@ -292,7 +313,7 @@ export function listStudioFollowupPdfs(
     if (hasDoneMarker(state.paperDir) && archivedDone(state)) continue;
     if (!isUploadedPaper(state)) continue;
     if (missingStudioStages(state, selected).length === 0) continue;
-    const absPath = workPdfPath(state);
+    const absPath = resolvePaperPdfPath(state, state.paperDir);
     if (!absPath) continue;
     out.push(toInboxPdf(state, absPath));
   }

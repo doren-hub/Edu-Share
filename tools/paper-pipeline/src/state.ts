@@ -246,7 +246,10 @@ export function loadState(paperDir: string, fallback: PaperState): PaperState {
       videoRefusalCountedPress: Math.max(0, Math.floor(Number(parsed.videoRefusalCountedPress) || 0)),
       industry: typeof parsed.industry === "string" ? parsed.industry : fallback.industry ?? "",
       paperDir,
-      inboxPdfPath: fallback.inboxPdfPath,
+      inboxPdfPath:
+        typeof parsed.inboxPdfPath === "string" && parsed.inboxPdfPath.trim() !== ""
+          ? parsed.inboxPdfPath
+          : fallback.inboxPdfPath,
     };
   } catch {
     return fallback;

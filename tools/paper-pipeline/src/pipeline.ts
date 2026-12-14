@@ -16,6 +16,7 @@ import {
   existingWorkPapersExcept,
   hasDoneMarker,
   moveInboxPdfToPaperDir,
+  resolvePaperPdfPath,
   writeDoneMarker,
   type InboxPdf,
 } from "./inbox.ts";
@@ -205,6 +206,11 @@ export async function repairSciSpaceCardMeta(
   page: Page,
   cfg: AppConfig,
   _existing: ExistingPaper[] = [],
+  deps = {
+    recoverStuckPage,
+    captureSciSpaceCardMeta,
+    applySciSpaceMetaToPaperPage,
+  },
 ): Promise<{ updated: string[]; failed: string[] }> {
   const updated: string[] = [];
   const failed: string[] = [];
@@ -245,24 +251,26 @@ export async function repairSciSpaceCardMeta(
       doi: state.doi,
     };
     try {
-      if (!(await recoverStuckPage(page))) {
+      if (!(await deps.recoverStuckPage(page))) {
         throw new Error("ブラウザが閉じられています");
       }
       if (hasBadPaperMeta(state) && !needsSciSpaceCardRecapture(state)) {
         reconcileMetaFromFilesPaste(state);
         saveState(state);
         log(`${state.filename}: Files 行からメタを戻します title=${state.title.slice(0, 80)}`);
-        await applySciSpaceMetaToPaperPage(page, { paperDir, state });
+        await deps.applySciSpaceMetaToPaperPage(page, { paperDir, state });
         state.lastError = "";
         saveState(state);
         updated.push(state.filename);
         continue;
       }
-      await captureSciSpaceCardMeta(page, {
+      const pdfPath = resolvePaperPdfPath(state, paperDir);
+      await deps.captureSciSpaceCardMeta(page, {
         folderUrl: cfg.scispaceFolderUrl,
         filename: state.filename,
         paperDir,
         state,
+        pdfPath,
       });
       const oldTitleOk = titleUsableForExistingMatch(before.title, state.filename);
       const newTitleOk = titleUsableForExistingMatch(state.title, state.filename);
@@ -291,7 +299,7 @@ export async function repairSciSpaceCardMeta(
         state.lastError = "";
         saveState(state);
         if (oldTitleOk) {
-          await applySciSpaceMetaToPaperPage(page, { paperDir, state });
+          await deps.applySciSpaceMetaToPaperPage(page, { paperDir, state });
         }
         continue;
       }
@@ -311,7 +319,7 @@ export async function repairSciSpaceCardMeta(
       log(
         `${state.filename}: メタを更新 title=${state.title.slice(0, 80)}`,
       );
-      await applySciSpaceMetaToPaperPage(page, { paperDir, state });
+      await deps.applySciSpaceMetaToPaperPage(page, { paperDir, state });
       if (needsSciSpaceCardRecapture(state) && /Files に .+ が見つかりません/.test(state.lastError)) {
         log(`${state.filename}: Files に無いので後回しにします`);
       } else {
@@ -388,7 +396,8 @@ export async function repairPaperDescriptions(
       continue;
     }
     if (!needsDescriptionRepair(state, deps.now())) continue;
-    const pdfText = await deps.extractPdfText(state.inboxPdfPath);
+    const pdfPath = resolvePaperPdfPath(state, paperDir);
+    const pdfText = pdfPath ? await deps.extractPdfText(pdfPath) : undefined;
     if (pdfText !== undefined && isScannedPdfText(pdfText)) {
       state.descRepairGaveUp = "スキャン PDF のため説明欄補修を行いません";
       saveState(state);
@@ -413,6 +422,7 @@ export async function repairPaperDescriptions(
         filename: state.filename,
         paperDir,
         state,
+        pdfPath,
       });
       saveState(state);
       const gotDescription = sciSpaceDescriptionUsable(state.tldr) || descriptionUsable(state.tldr);

@@ -1285,7 +1285,7 @@ export async function captureSciSpaceCardMeta(
   opts: { folderUrl: string; filename: string; paperDir: string; state: PaperState; pdfPath?: string },
 ): Promise<void> {
   const { folderUrl, filename, paperDir, state } = opts;
-  const pdfPath = opts.pdfPath || state.inboxPdfPath;
+  const pdfPath = "pdfPath" in opts ? opts.pdfPath : state.inboxPdfPath;
   const pdfText = pdfPath ? await extractPdfText(pdfPath) : undefined;
   dropUngroundedSharedDoi(state, paperDir, pdfText);
   try {
@@ -1508,7 +1508,9 @@ export async function captureSciSpaceCardMeta(
     if (looksLikeUnansweredSciSpaceResponse(state.title)) {
       state.title = filename.replace(/\.pdf$/i, "");
     }
-    await fillMissingSciSpaceTitle(state, pdfText, () => extractPdfText(pdfPath, 1));
+    await fillMissingSciSpaceTitle(state, pdfText, () =>
+      pdfPath ? extractPdfText(pdfPath, 1) : Promise.resolve(undefined),
+    );
     if (looksLikeUnansweredSciSpaceResponse(state.tldr)) {
       state.tldr = "";
     }

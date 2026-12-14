@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { dedupeInboxPdfs, listEduMaterialRepairPdfs, listExistingWorkPapers, listInboxPdfs, listRawPasteRepairPdfs, listVideoRepairPdfs, mergeInboxAndVideoRepair, existingWorkPapersExcept } from "./inbox.ts";
+import { dedupeInboxPdfs, listEduMaterialRepairPdfs, listExistingWorkPapers, listInboxPdfs, listRawPasteRepairPdfs, listVideoRepairPdfs, mergeInboxAndVideoRepair, existingWorkPapersExcept, resolvePaperPdfPath } from "./inbox.ts";
 import { STUDIO_STAGES } from "./state.ts";
 
 test("listInboxPdfs: 変更日が古い順（名前順ではない）", () => {
@@ -237,6 +237,58 @@ test("inbox 再読込は新パスだけ追加し、既存ジョブと保存済�
     assert.equal(first.status, "waiting");
     assert.equal(first.attempts, 2);
     assert.deepEqual(loadState(state.paperDir, state).completed, ["nlm-create"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("resolvePaperPdfPath: inbox 記録・作業フォルダ・ディレクトリ・空文字・不在を正しく扱う", () => {
+  const root = mkdtempSync(join(tmpdir(), "paper-resolve-pdf-"));
+  const inboxDir = join(root, "inbox");
+  const paperDir = join(root, "work", "paper");
+  mkdirSync(inboxDir, { recursive: true });
+  mkdirSync(paperDir, { recursive: true });
+  try {
+    const inboxPdf = join(inboxDir, "paper.pdf");
+    const workPdf = join(paperDir, "paper.pdf");
+    writeFileSync(inboxPdf, "inbox");
+    writeFileSync(workPdf, "work");
+
+    // 1. 記録が実在する inbox の PDF を指すとき、その場所を返す
+    assert.equal(
+      resolvePaperPdfPath({ inboxPdfPath: inboxPdf, filename: "paper.pdf" }, paperDir),
+      inboxPdf,
+    );
+
+    // 2. 記録が古い（存在しない）とき、作業フォルダの PDF を返す
+    assert.equal(
+      resolvePaperPdfPath({ inboxPdfPath: join(inboxDir, "missing.pdf"), filename: "paper.pdf" }, paperDir),
+      workPdf,
+    );
+
+    // 3. 記録が空で、作業フォルダに PDF があるとき、作業フォルダの PDF を返す
+    assert.equal(
+      resolvePaperPdfPath({ inboxPdfPath: "", filename: "paper.pdf" }, paperDir),
+      workPdf,
+    );
+
+    // 4. 候補がディレクトリ、または filename が空のとき、それを選ばない
+    const dirAsPdf = join(inboxDir, "dir-as-pdf");
+    mkdirSync(dirAsPdf);
+    assert.equal(
+      resolvePaperPdfPath({ inboxPdfPath: dirAsPdf, filename: "" }, paperDir),
+      undefined,
+    );
+    assert.equal(
+      resolvePaperPdfPath({ inboxPdfPath: dirAsPdf, filename: "paper.pdf" }, paperDir),
+      workPdf,
+    );
+
+    // 5. どれも無いとき、undefined を返す
+    assert.equal(
+      resolvePaperPdfPath({ inboxPdfPath: join(inboxDir, "none.pdf"), filename: "none.pdf" }, paperDir),
+      undefined,
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
