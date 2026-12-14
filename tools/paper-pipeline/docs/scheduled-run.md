@@ -43,16 +43,17 @@ macOS の launchd を使って `paper-pipeline` を定期実行（例: 1 時間�
 | `completed`, `failed`, `gave_up` | その回の完了、打ち切り以外の失敗、新規打ち切りの件数 |
 | `consecutive_no_progress` | 適格な入力があり完了 0 件だったパイプライン実行の連続回数。生成待ち終了も含み、スキップやサービス停止は加算しません。完了または適格な入力がない回でリセットします |
 | `inbox_count` | その回で確認した処理対象の件数。パイプライン開始前に終了した場合は事前判定で確認できた PDF 件数 |
-| `since`, `incident_id` | 停止を検知した時刻と UUID。同じ原因・サービスで停止が続く間は同じ値。別の原因・サービスで停止した場合、または見送りや待機の後に停止した場合は新しい値。`ok` は `null` |
+| `since`, `incident_id` | 停止を検知した時刻と UUID。同じ原因・サービスで停止が続く間は同じ値。別の原因・サービスで停止した場合、または見送りや待機の後に停止した場合は新しい値。`ok`（および `run_too_long` 後に `idle` で終了した場合）は `null` |
+| `notified_incident_id`, `notified_at`, `notify_error`, `pending_notification` | 通知の送信結果（既存の `schema_version: 1` に後方互換で追加）。送信に成功した `incident_id` と時刻、直近の送信失敗理由、未送信のまま再送待ちになっている通知内容。通知が無効（`off` または macOS 以外）の場合は失敗にせず再送もしません |
 | `log_path` | 定期実行ログのローカルパス。ホームは `~` に短縮 |
 
 `reason` の値は次のとおりです。
 
 - `completed`、`inbox_empty`、`pending`、`dry_run`、`already_running`、`awaiting_first_run`
-- `login_required`、`scispace_folder_unavailable`、`edushare_unreachable`、`quota`、`all_given_up`、`no_progress`、`crashed`、`interrupted`、`not_running`
+- `login_required`、`scispace_folder_unavailable`、`edushare_unreachable`、`quota`、`all_given_up`、`no_progress`、`crashed`、`interrupted`、`not_running`、`run_too_long`
 - `quota_unavailable`、`inbox_error`、`process_check_error`、`fill_permission`
 
-macOS では停止時と `ok` に回復した時に、停止 1 件につきそれぞれ 1 回通知します。通知の送信手段が使えない場合は定期実行ログに残します。状態ファイルには論文やフォルダの URL、認証情報、サービス上のアカウント名を含めません。
+macOS では停止時と `ok` に回復した時に、停止 1 件につきそれぞれ 1 回通知します。通知の送信に失敗した場合は `notify_error` と `pending_notification` を残し、次回以降の定期実行または `--watchdog` で送り直します（送信できた通知は二重に送りません）。通知が無効（`PAPER_PIPELINE_NOTIFICATIONS=off` または macOS 以外）のときは失敗として扱わず、再送もしません。状態ファイルには論文やフォルダの URL、認証情報、サービス上のアカウント名を含めません。
 
 状態と通知は launchd の `EnvironmentVariables` または cron の環境で設定できます。
 
@@ -60,10 +61,11 @@ macOS では停止時と `ok` に回復した時に、停止 1 件につきそ�
 | --- | --- |
 | `PAPER_PIPELINE_STATUS_PATH` | `~/.local/share/paper-pipeline/status.json` |
 | `PAPER_PIPELINE_STATUS_MAX_AGE_SECONDS` | `7200`（2 時間） |
+| `PAPER_PIPELINE_MAX_RUN_SECONDS` | `10800`（3 時間） |
 | `PAPER_PIPELINE_NO_PROGRESS_RUNS` | `3` |
 | `PAPER_PIPELINE_NOTIFICATIONS` | 通知を有効にする。`off` の場合はログのみ |
 
-状態の更新が途絶えたことを検知するには、同じスクリプトを `--watchdog` 付きで呼ぶ別の定期ジョブを登録します。launchd の例は [監視用 plist](../launchd/com.edushare.paper-pipeline.watchdog.plist.example) を参照してください。定期実行と監視で同じ状態ファイル、ロック、ログのパスを指定してください。`--watchdog` は Chrome を起動せず、最後の終了から上限時間を超えた場合に `not_running` を記録します。初回だけ、最初の監視時刻から猶予を計ります。
+状態の更新が途絶えたことや 1 回の実行が長引きすぎていることを検知するには、同じスクリプトを `--watchdog` 付きで呼ぶ別の定期ジョブを登録します。launchd の例は [監視用 plist](../launchd/com.edushare.paper-pipeline.watchdog.plist.example) を参照してください。定期実行と監視で同じ状態ファイル、ロック、ログのパスを指定してください。`--watchdog` はロックを取らずに動き、Chrome も起動しません。実行中のロック（`pid` ファイルと更新時刻）を見て `PAPER_PIPELINE_MAX_RUN_SECONDS` を超えて続いていれば `run_too_long` を記録・通知し、実行中でなく最後の終了から `PAPER_PIPELINE_STATUS_MAX_AGE_SECONDS` を超えていれば `not_running` を記録・通知します。また、未送信の通知があれば再送を試みます。初回だけ、最初の監視時刻から猶予を計ります。
 
 ---
 
@@ -196,6 +198,37 @@ launchctl bootout gui/$(id -u)/com.edushare.paper-pipeline
 ```
 
 （旧バージョンの互換コマンド: `launchctl unload ~/Library/LaunchAgents/com.edushare.paper-pipeline.plist`）
+
+### 4.6 監視ジョブ（watchdog）の登録と確認
+
+定期実行の停滞や長時間実行を検知するため、監視ジョブ（`com.edushare.paper-pipeline.watchdog`）も登録します（登録は所有者が手動で行います）。
+
+1. 設定見本を `~/Library/LaunchAgents/` にコピーし、`/PATH/TO/edu-share-app` を実際の絶対パスに置き換えます（本体の plist と同じ `PAPER_PIPELINE_STATUS_PATH`、`SCHEDULED_LOCK_DIR`、`SCHEDULED_LOG_FILE` を使う場合は環境変数も合わせます）:
+
+```bash
+cp tools/paper-pipeline/launchd/com.edushare.paper-pipeline.watchdog.plist.example \
+   ~/Library/LaunchAgents/com.edushare.paper-pipeline.watchdog.plist
+plutil -lint ~/Library/LaunchAgents/com.edushare.paper-pipeline.watchdog.plist
+```
+
+2. ジョブを登録（ロード）します:
+
+```bash
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.edushare.paper-pipeline.watchdog.plist
+```
+
+3. 登録されているか確認します:
+
+```bash
+launchctl print gui/$(id -u)/com.edushare.paper-pipeline.watchdog
+launchctl list | grep edushare
+```
+
+4. 解除（アンロード）する場合:
+
+```bash
+launchctl bootout gui/$(id -u)/com.edushare.paper-pipeline.watchdog
+```
 
 ---
 

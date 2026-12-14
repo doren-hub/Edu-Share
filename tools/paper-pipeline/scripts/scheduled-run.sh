@@ -152,12 +152,12 @@ acquire_lock() {
   exit 0
 }
 
-acquire_lock
-
 if [ "$WATCHDOG" = true ]; then
-  update_status watchdog "$LOG_FILE"
+  update_status watchdog "$LOG_FILE" "$LOCK_DIR"
   exit 0
 fi
+
+acquire_lock
 
 # -------------------------------------------------------------
 # 2. 定期実行の判断（TypeScript CLI を実行）

@@ -1,9 +1,17 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { checkStaleness, finishRun, publicLogPath, writeStatusAtomically, type RunFinish } from "./scheduled-status.ts";
+import {
+  checkStaleness,
+  finishRun,
+  publicLogPath,
+  writeStatusAtomically,
+  type RunFinish,
+} from "./scheduled-status.ts";
+import { notify, readStatus, runStatusCli } from "./scheduled-status-cli.ts";
 import { EXIT_EDUSHARE_UNREACHABLE, EXIT_SCISPACE_FOLDER_UNAVAILABLE, type LoginService } from "./run-report.ts";
 
 const startedAt = "2026-12-01T01:00:00Z";
@@ -179,4 +187,285 @@ test("login_required の通知はサービス名ありで専用 Chrome を案内
   assert.equal(withoutService.status.service, null);
   assert.match(withoutService.notification?.title ?? "", /ログインまたは追加確認が必要です/);
   assert.match(withoutService.notification?.body ?? "", /ログインまたは追加確認/);
+});
+
+test("osascript 失敗時は次の回で同じ停止を送り直し、成功後は二重に送らない", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pipeline-status-retry-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const statusPath = join(dir, "status.json");
+  const reportPath = join(dir, "report.json");
+  writeFileSync(reportPath, JSON.stringify({ ...pending, stop: { reason: "login_required", service: "Google" } }));
+
+  let calls = 0;
+  let shouldFail = true;
+  const notifyFn = () => {
+    calls += 1;
+    return shouldFail ? ({ status: "failed", error: "osascript exited with status 1" } as const) : ({ status: "sent" } as const);
+  };
+  const env = { PAPER_PIPELINE_STATUS_PATH: statusPath };
+
+  runStatusCli(["finish", logPath, "pipeline", "15", startedAt, "5", reportPath], {
+    now: "2026-12-01T01:01:00.000Z",
+    env,
+    notifyFn,
+  });
+  const afterFail = readStatus(statusPath)!;
+  assert.equal(calls, 1);
+  assert.equal(afterFail.result, "stopped");
+  assert.equal(afterFail.reason, "login_required");
+  assert.equal(afterFail.notified_incident_id, null);
+  assert.equal(afterFail.notified_at, null);
+  assert.match(afterFail.notify_error ?? "", /status 1/);
+  assert.ok(afterFail.pending_notification);
+
+  // 次の回も同じ停止だが、今度は送信成功 -> 再送される
+  shouldFail = false;
+  runStatusCli(["finish", logPath, "pipeline", "15", "2026-12-01T02:00:00Z", "5", reportPath], {
+    now: "2026-12-01T02:01:00.000Z",
+    env,
+    notifyFn,
+  });
+  const afterSent = readStatus(statusPath)!;
+  assert.equal(calls, 2);
+  assert.equal(afterSent.incident_id, afterFail.incident_id);
+  assert.equal(afterSent.notified_incident_id, afterFail.incident_id);
+  assert.equal(afterSent.notified_at, "2026-12-01T02:01:00.000Z");
+  assert.equal(afterSent.notify_error, null);
+  assert.equal(afterSent.pending_notification, null);
+
+  // さらに同じ停止が続いても二重に送らない
+  runStatusCli(["finish", logPath, "pipeline", "15", "2026-12-01T03:00:00Z", "5", reportPath], {
+    now: "2026-12-01T03:01:00.000Z",
+    env,
+    notifyFn,
+  });
+  assert.equal(calls, 2);
+});
+
+test("回復の通知も失敗したら次の回（idle や watchdog を含む）で送り直し、成功後は二重に送らない", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pipeline-status-recovery-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const statusPath = join(dir, "status.json");
+  const stopReport = join(dir, "stop.json");
+  const okReport = join(dir, "ok.json");
+  const emptyReport = join(dir, "empty.json");
+  writeFileSync(stopReport, JSON.stringify({ ...pending, stop: { reason: "login_required", service: "SciSpace" } }));
+  writeFileSync(okReport, JSON.stringify({ completed: 1, failed: 0, gave_up: 0, inbox_count: 0 }));
+  writeFileSync(emptyReport, JSON.stringify({ completed: 0, failed: 0, gave_up: 0, inbox_count: 0 }));
+
+  const sentTitles: string[] = [];
+  let shouldFail = false;
+  const notifyFn = (n: { title: string; body: string }) => {
+    if (shouldFail) return { status: "failed", error: "osascript timed out" } as const;
+    sentTitles.push(n.title);
+    return { status: "sent" } as const;
+  };
+  const env = { PAPER_PIPELINE_STATUS_PATH: statusPath };
+
+  // 1. 停止通知は成功
+  runStatusCli(["finish", logPath, "pipeline", "15", startedAt, "5", stopReport], {
+    now: "2026-12-01T01:01:00.000Z",
+    env,
+    notifyFn,
+  });
+  assert.equal(sentTitles.length, 1);
+
+  // 2. 回復したが通知が失敗
+  shouldFail = true;
+  runStatusCli(["finish", logPath, "pipeline", "0", "2026-12-01T02:00:00Z", "1", okReport], {
+    now: "2026-12-01T02:01:00.000Z",
+    env,
+    notifyFn,
+  });
+  const afterFail = readStatus(statusPath)!;
+  assert.equal(afterFail.result, "ok");
+  assert.equal(afterFail.incident_id, null);
+  assert.match(afterFail.notify_error ?? "", /timed out/);
+  assert.match(afterFail.pending_notification?.title ?? "", /回復/);
+
+  // 3. 次回が idle (inbox_empty) でも回復通知を送り直す
+  shouldFail = false;
+  runStatusCli(["finish", logPath, "pipeline", "0", "2026-12-01T03:00:00Z", "0", emptyReport], {
+    now: "2026-12-01T03:01:00.000Z",
+    env,
+    notifyFn,
+  });
+  const afterRetry = readStatus(statusPath)!;
+  assert.equal(sentTitles.length, 2);
+  assert.match(sentTitles[1], /回復/);
+  assert.equal(afterRetry.notify_error, null);
+  assert.equal(afterRetry.pending_notification, null);
+  assert.equal(afterRetry.notified_at, "2026-12-01T03:01:00.000Z");
+
+  // 4. それ以降は二重に送らない
+  runStatusCli(["finish", logPath, "pipeline", "0", "2026-12-01T04:00:00Z", "0", emptyReport], {
+    now: "2026-12-01T04:01:00.000Z",
+    env,
+    notifyFn,
+  });
+  assert.equal(sentTitles.length, 2);
+});
+
+test("PAPER_PIPELINE_NOTIFICATIONS=off や非 macOS のときは失敗として扱わず送り直さない", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pipeline-status-disabled-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const statusPath = join(dir, "status.json");
+  const reportPath = join(dir, "report.json");
+  writeFileSync(reportPath, JSON.stringify({ ...pending, stop: { reason: "login_required", service: "EduShare" } }));
+
+  assert.deepEqual(notify({ title: "t", body: "b" }, { platform: "darwin", notificationsEnv: "off" }), { status: "disabled" });
+  assert.deepEqual(notify({ title: "t", body: "b" }, { platform: "linux", notificationsEnv: "on" }), { status: "disabled" });
+
+  let osascriptCalls = 0;
+  runStatusCli(["finish", logPath, "pipeline", "15", startedAt, "5", reportPath], {
+    now: "2026-12-01T01:01:00.000Z",
+    env: { PAPER_PIPELINE_STATUS_PATH: statusPath, PAPER_PIPELINE_NOTIFICATIONS: "off" },
+    notifyFn: (n) => notify(n, {
+      platform: "darwin",
+      notificationsEnv: "off",
+      runOsascript: () => {
+        osascriptCalls += 1;
+        return { status: 0 };
+      },
+    }),
+  });
+  const saved = readStatus(statusPath)!;
+  assert.equal(osascriptCalls, 0);
+  assert.equal(saved.notify_error, null);
+  assert.equal(saved.pending_notification, null);
+  assert.equal(saved.notified_at, null);
+
+  // 通知を有効にして次の回を実行しても、同じ停止を再送しない
+  runStatusCli(["finish", logPath, "pipeline", "15", "2026-12-01T02:00:00Z", "5", reportPath], {
+    now: "2026-12-01T02:01:00.000Z",
+    env: { PAPER_PIPELINE_STATUS_PATH: statusPath },
+    notifyFn: (n) => notify(n, {
+      platform: "darwin",
+      notificationsEnv: "on",
+      runOsascript: () => {
+        osascriptCalls += 1;
+        return { status: 0 };
+      },
+    }),
+  });
+  assert.equal(osascriptCalls, 0);
+});
+
+test("ロック保持中も --watchdog が動き、上限時間を超えた実行を run_too_long として記録・通知する", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pipeline-status-longrun-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const statusPath = join(dir, "status.json");
+  const lockDir = join(dir, "lock");
+  const logFile = join(dir, "scheduled-run.log");
+  mkdirSync(lockDir);
+  const pidPath = join(lockDir, "pid");
+  writeFileSync(pidPath, String(process.pid));
+  const lockStart = new Date("2026-12-01T01:00:00.000Z");
+  utimesSync(pidPath, lockStart, lockStart);
+
+  // 直前の実行は正常終了していたとする
+  const prev = finishRun(run({ finishedAt: "2026-12-01T00:05:00.000Z", report: { ...pending, completed: 1 } }), logPath, 3).status;
+  writeStatusAtomically(statusPath, prev);
+
+  // 1. 2.5 時間経過（maxAge=2h 超えだが maxRun=3h 以内）では not_running にしない
+  let notified = 0;
+  runStatusCli(["watchdog", logFile, lockDir], {
+    now: "2026-12-01T03:30:00.000Z",
+    env: { PAPER_PIPELINE_STATUS_PATH: statusPath },
+    notifyFn: () => {
+      notified += 1;
+      return { status: "sent" };
+    },
+  });
+  assert.equal(readStatus(statusPath)!.reason, "completed");
+  assert.equal(notified, 0);
+
+  // 2. 3 時間 1 分経過 -> run_too_long として記録・通知（実スクリプト経由でもロックを奪わずに動く）
+  const result = spawnSync(
+    "bash",
+    ["scripts/scheduled-run.sh", "--watchdog"],
+    {
+      cwd: resolve(import.meta.dirname, ".."),
+      env: {
+        ...process.env,
+        PAPER_PIPELINE_STATUS_PATH: statusPath,
+        PAPER_PIPELINE_MAX_RUN_SECONDS: "10800",
+        PAPER_PIPELINE_NOTIFICATIONS: "off",
+        SCHEDULED_LOCK_DIR: lockDir,
+        SCHEDULED_LOG_FILE: logFile,
+      },
+      encoding: "utf8",
+    },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const longStatus = readStatus(statusPath)!;
+  assert.equal(longStatus.result, "stopped");
+  assert.equal(longStatus.reason, "run_too_long");
+  assert.ok(longStatus.incident_id);
+  // ロックディレクトリは watchdog によって削除されていないこと
+  assert.equal(readFileSync(pidPath, "utf8").trim(), String(process.pid));
+
+  // 3. 本体が idle で終了したら run_too_long のインシデントを解消する
+  const afterIdle = finishRun(
+    run({ startedAt: "2026-12-01T01:00:00Z", finishedAt: "2026-12-01T04:10:00.000Z", report: { ...pending, inbox_count: 0 } }),
+    logPath,
+    3,
+    longStatus,
+  );
+  assert.equal(afterIdle.status.result, "idle");
+  assert.equal(afterIdle.status.incident_id, null);
+  assert.equal(afterIdle.status.since, null);
+});
+
+test("not_running のあとでも送れていない通知を送り直し、watchdog は本体の finish を上書きしない", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pipeline-status-notrunning-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const statusPath = join(dir, "status.json");
+  const prev = finishRun(run(), logPath, 3).status;
+  writeStatusAtomically(statusPath, prev);
+
+  let attempts = 0;
+  let shouldFail = true;
+  const env = { PAPER_PIPELINE_STATUS_PATH: statusPath };
+  const notifyFn = () => {
+    attempts += 1;
+    return shouldFail ? ({ status: "failed", error: "osascript error" } as const) : ({ status: "sent" } as const);
+  };
+
+  // 1. not_running 検知時の通知が失敗
+  runStatusCli(["watchdog", logPath], { now: "2026-12-01T04:00:00.000Z", env, notifyFn });
+  const firstNotRunning = readStatus(statusPath)!;
+  assert.equal(firstNotRunning.reason, "not_running");
+  assert.equal(attempts, 1);
+  assert.ok(firstNotRunning.pending_notification);
+
+  // 2. 次回の watchdog でも reason === "not_running" のまま通知を送り直す
+  shouldFail = false;
+  runStatusCli(["watchdog", logPath], { now: "2026-12-01T04:15:00.000Z", env, notifyFn });
+  const retried = readStatus(statusPath)!;
+  assert.equal(retried.reason, "not_running");
+  assert.equal(attempts, 2);
+  assert.equal(retried.notified_incident_id, firstNotRunning.incident_id);
+  assert.equal(retried.pending_notification, null);
+  assert.equal(retried.notify_error, null);
+
+  // 3. watchdog が通知中に本体が status.json を更新した場合、watchdog は上書きしない
+  writeStatusAtomically(statusPath, prev);
+  runStatusCli(["watchdog", logPath], {
+    now: "2026-12-01T05:00:00.000Z",
+    env,
+    notifyFn: () => {
+      // 通知実行中に本体が新しい status.json を書き込んだ状況を模擬
+      const newer = finishRun(
+        run({ finishedAt: "2026-12-01T04:59:59.000Z", report: { ...pending, completed: 1 } }),
+        logPath,
+        3,
+      ).status;
+      writeStatusAtomically(statusPath, newer);
+      return { status: "sent" };
+    },
+  });
+  const current = readStatus(statusPath)!;
+  assert.equal(current.reason, "completed");
+  assert.equal(current.generated_at, "2026-12-01T04:59:59.000Z");
 });
