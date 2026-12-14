@@ -31,7 +31,10 @@ import {
   descriptionUsable,
 } from "../scispace-card.ts";
 import { isShorterTitle, isValidAuthorName, titleHasPdfContinuation, titleKey, titleLooksTruncated, verifiedReferenceTitle } from "../bibliography.ts";
+import { createHash } from "node:crypto";
+import { readFileSync, statSync } from "node:fs";
 import { basename, dirname } from "node:path";
+import { validArchive } from "../artifact-record.ts";
 import { doiSharedWithOtherPapers } from "../audit-dois.ts";
 import { extractPdfText } from "../pdf-text.ts";
 import { looksLikePersonName, parseFirstPageTitleAndAuthor } from "../content-match.ts";
@@ -63,7 +66,7 @@ import { firstLine, log, warn } from "../log.ts";
 import { isAuthorGroundedInPdfFirstPage, splitAuthors } from "../edushare-form.ts";
 import { ServiceUnavailableError } from "../run-report.ts";
 import { isInteractiveUi, isServiceStopError, LoginWaitTimeoutError, looksLikeBotChallenge, NeedVisibleChromeError } from "../human.ts";
-import { isCompleted, markCompleted, saveState, type PaperState } from "../state.ts";
+import { isCompleted, markCompleted, saveState, type ArchivedPdfSkipReason, type PaperState } from "../state.ts";
 import { saveFailureShot, uploadViaChooserOrInput } from "../ui.ts";
 
 export { isAuthorGroundedInPdfFirstPage };
@@ -1280,13 +1283,100 @@ export function dropUngroundedSharedDoi(state: PaperState, paperDir: string, pdf
   return true;
 }
 
+export type ArchivedPdfReadResult =
+  | { ok: true; buffer: Buffer; bytesRead: number }
+  | { ok: false; reason: Exclude<ArchivedPdfSkipReason, "no_record">; bytesRead: number };
+
+/**
+ * 保管先の PDF を読み取り専用で 1 回だけ Buffer として読み、記録のサイズ・SHA-256 と照合する。
+ * 例外メッセージにパスが含まれうるため、呼び出し元のログには理由（reason）のみを出しパスを出さない。
+ */
+export function readArchivedPdfBuffer(record: {
+  path: string;
+  bytes: number;
+  sha256?: string;
+}): ArchivedPdfReadResult {
+  let buf: Buffer;
+  try {
+    buf = readFileSync(record.path);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    return {
+      ok: false,
+      reason: code === "ENOENT" ? "missing" : "unreadable",
+      bytesRead: 0,
+    };
+  }
+  if (buf.length !== record.bytes) {
+    return { ok: false, reason: "size_mismatch", bytesRead: buf.length };
+  }
+  if (typeof record.sha256 === "string" && record.sha256.trim() !== "") {
+    const actualSha = createHash("sha256").update(buf).digest("hex").toLowerCase();
+    const expectedSha = record.sha256.trim().toLowerCase();
+    if (actualSha !== expectedSha) {
+      return { ok: false, reason: "sha256_mismatch", bytesRead: buf.length };
+    }
+  }
+  return { ok: true, buffer: buf, bytesRead: buf.length };
+}
+
+function isRegularFilePath(p: string): boolean {
+  try {
+    return statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+
 export async function captureSciSpaceCardMeta(
   page: Page,
-  opts: { folderUrl: string; filename: string; paperDir: string; state: PaperState; pdfPath?: string },
-): Promise<void> {
+  opts: {
+    folderUrl: string;
+    filename: string;
+    paperDir: string;
+    state: PaperState;
+    pdfPath?: string;
+    allowArchivedPdf?: boolean;
+  },
+): Promise<number> {
   const { folderUrl, filename, paperDir, state } = opts;
-  const pdfPath = "pdfPath" in opts ? opts.pdfPath : state.inboxPdfPath;
-  const pdfText = pdfPath ? await extractPdfText(pdfPath) : undefined;
+  let pdfText: string | undefined;
+  let archivedPdfBytes = 0;
+  let localPdfPath: string | undefined;
+  let archivedBuffer: Buffer | undefined;
+  if (opts.allowArchivedPdf) {
+    localPdfPath =
+      typeof opts.pdfPath === "string" && opts.pdfPath.trim() !== ""
+        ? opts.pdfPath
+        : typeof state.inboxPdfPath === "string" &&
+            state.inboxPdfPath.trim() !== "" &&
+            isRegularFilePath(state.inboxPdfPath)
+          ? state.inboxPdfPath
+          : undefined;
+    if (localPdfPath) {
+      pdfText = await extractPdfText(localPdfPath);
+      if (pdfText !== undefined && state.archivedPdfSkip) {
+        delete state.archivedPdfSkip;
+      }
+    } else if (validArchive(state.artifactArchive) && state.artifactArchive.files.pdf) {
+      const readRes = readArchivedPdfBuffer(state.artifactArchive.files.pdf);
+      archivedPdfBytes = readRes.bytesRead;
+      if (readRes.ok) {
+        archivedBuffer = readRes.buffer;
+        pdfText = await extractPdfText(archivedBuffer);
+        delete state.archivedPdfSkip;
+      } else {
+        state.archivedPdfSkip = { reason: readRes.reason, at: new Date().toISOString() };
+        warn(`${filename}: 保管先の PDF を使えないため PDF 本文なしで補修を続けます (${readRes.reason})`);
+      }
+    } else {
+      state.archivedPdfSkip = { reason: "no_record", at: new Date().toISOString() };
+      warn(`${filename}: 保管先の PDF 記録がないため PDF 本文なしで補修を続けます (no_record)`);
+    }
+  } else {
+    localPdfPath = "pdfPath" in opts ? opts.pdfPath : state.inboxPdfPath;
+    pdfText = localPdfPath ? await extractPdfText(localPdfPath) : undefined;
+  }
   dropUngroundedSharedDoi(state, paperDir, pdfText);
   try {
     if (!(await recoverStuckPage(page))) {
@@ -1390,7 +1480,7 @@ export async function captureSciSpaceCardMeta(
         state.lastError = `SciSpace Files に ${filename} が見つかりません`;
         warn(state.lastError);
         saveState(state);
-        return;
+        return archivedPdfBytes;
       }
     }
     await expandFilesRowAuthors(page, filename, searchTitle);
@@ -1509,7 +1599,11 @@ export async function captureSciSpaceCardMeta(
       state.title = filename.replace(/\.pdf$/i, "");
     }
     await fillMissingSciSpaceTitle(state, pdfText, () =>
-      pdfPath ? extractPdfText(pdfPath, 1) : Promise.resolve(undefined),
+      archivedBuffer
+        ? extractPdfText(archivedBuffer, 1)
+        : localPdfPath
+          ? extractPdfText(localPdfPath, 1)
+          : Promise.resolve(undefined),
     );
     if (looksLikeUnansweredSciSpaceResponse(state.tldr)) {
       state.tldr = "";
@@ -1521,6 +1615,7 @@ export async function captureSciSpaceCardMeta(
     log(
       `SciSpace TL;DR: ${descriptionUsable(state.tldr) || tldrUsable(state.tldr) ? "あり" : "なし"}`,    );
     log(`SciSpace 個別ページ: ${state.scispaceUrl}`);
+    return archivedPdfBytes;
   } catch (e) {
     if (isServiceStopError(e)) throw e;
     await saveFailureShot(page, paperDir, "scispace-meta");

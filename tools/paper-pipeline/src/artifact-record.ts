@@ -6,7 +6,10 @@ export type ArtifactArchive = {
   files: Partial<Record<ArtifactKind, { localPath: string; path: string; bytes: number; sha256?: string }>>;
 };
 
-/** Metadata only: never inspect an archive path (streaming storage may hydrate it). */
+/**
+ * Metadata only: never inspect or open an archive path (streaming storage may hydrate it).
+ * 保管・一覧・検証では保管先を開かない。メタ補修だけが、PDF を読み取り専用で開いてよい。
+ */
 export function validArchive(value: unknown): value is ArtifactArchive {
   if (!value || typeof value !== "object") return false;
   const a = value as ArtifactArchive;
