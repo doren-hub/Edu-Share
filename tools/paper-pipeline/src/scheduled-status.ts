@@ -4,7 +4,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { EXIT_LOGIN_REQUIRED } from "./human.ts";
 import { EXIT_QUOTA, EXIT_QUOTA_UNAVAILABLE } from "./notebook-quota.ts";
 import {
-  EXIT_EDUSHARE_UNREACHABLE, EXIT_SCISPACE_FOLDER_UNAVAILABLE, type LoginService, type RunReport,
+  EXIT_EDUSHARE_UNREACHABLE, EXIT_REPEATED_FAILURE, EXIT_SCISPACE_FOLDER_UNAVAILABLE, type LoginService, type RunReport,
 } from "./run-report.ts";
 import { EXIT_ALREADY_RUNNING, EXIT_INBOX_ERROR, EXIT_PERMISSION_ERROR, EXIT_PROCESS_CHECK_ERROR } from "./scheduled-run.ts";
 import { EXIT_WAITING_TIMEOUT } from "./waiting.ts";
@@ -25,6 +25,7 @@ const details = {
   process_check_error: ["実行中のプロセスを確認できません", "定期実行のログを確認してください"],
   fill_permission: ["inbox の補充元を読み込めません", "macOS で補充元へのアクセスを許可してください"],
   all_given_up: ["inbox の論文がすべて打ち切り済みです", "打ち切り済みの論文を確認し、再開する場合は --retry-given-up を付けて実行してください"],
+  repeated_failure: ["同じ原因の失敗が連続したため停止しました", "最後の失敗記録（/failures/）と定期実行のログを確認してください"],
   no_progress: ["論文の完了がない回が続いています", "定期実行のログを確認してください"],
   crashed: ["定期実行中にエラーが発生しました", "定期実行のログを確認してください"],
   interrupted: ["定期実行が中断されました", "中断の原因を確認し、次回の実行を確認してください"],
@@ -35,7 +36,13 @@ const details = {
 type Reason = keyof typeof details;
 type Result = "ok" | "idle" | "skipped" | "stopped";
 type Counts = Pick<RunReport, "completed" | "failed" | "gave_up" | "inbox_count">;
-type Outcome = { result: Result; reason: Reason; service?: LoginService | null; givenUpCount?: number };
+type Outcome = {
+  result: Result;
+  reason: Reason;
+  service?: LoginService | null;
+  givenUpCount?: number;
+  repeatedFailure?: { stage: string; kind: string; count: number; failureDir?: string };
+};
 
 export interface ScheduledStatus extends Counts {
   schema_version: 1;
@@ -112,6 +119,16 @@ function classifyRun(run: RunFinish, streak: number, threshold: number): Outcome
   }
   if (code === EXIT_SCISPACE_FOLDER_UNAVAILABLE) return stopped("scispace_folder_unavailable");
   if (code === EXIT_EDUSHARE_UNREACHABLE) return stopped("edushare_unreachable");
+  if (code === EXIT_REPEATED_FAILURE || report?.stop?.reason === "repeated_failure") {
+    const stop = report?.stop?.reason === "repeated_failure" ? report.stop : undefined;
+    return {
+      result: "stopped",
+      reason: "repeated_failure",
+      repeatedFailure: stop
+        ? { stage: stop.stage, kind: stop.kind, count: stop.count, failureDir: stop.failureDir }
+        : undefined,
+    };
+  }
   if (code === EXIT_QUOTA) return stopped("quota");
   if (!report || report.crashed || ![0, 1, EXIT_WAITING_TIMEOUT].includes(code)) return stopped("crashed");
   if (report.completed > 0) return { result: "ok", reason: "completed" };
@@ -139,6 +156,12 @@ function applyOutcome(
   } else if (reason === "all_given_up" && outcome.givenUpCount && outcome.givenUpCount > 0) {
     message = `inbox の論文 ${outcome.givenUpCount} 本がすべて打ち切り済みです`;
     nextAction = `打ち切り済みの ${outcome.givenUpCount} 本を確認し、再開する場合は --retry-given-up を付けて実行してください`;
+  } else if (reason === "repeated_failure" && outcome.repeatedFailure) {
+    const { stage, kind, count, failureDir } = outcome.repeatedFailure;
+    message = `同じ失敗が ${count} 件連続したため停止しました（${stage} / ${kind}）`;
+    nextAction = failureDir
+      ? `最後の失敗記録（${failureDir}）と定期実行のログを確認してください`
+      : "最後の失敗記録（/failures/）と定期実行のログを確認してください";
   }
   // A pause, an empty inbox, or a skipped run does not establish recovery,
   // except run_too_long which ends once the long-running execution finishes non-stopped.

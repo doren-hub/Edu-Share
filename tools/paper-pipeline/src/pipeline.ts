@@ -22,6 +22,7 @@ import {
 } from "./inbox.ts";
 import { error as logError, firstLine, log, warn } from "./log.ts";
 import { isServiceStopError } from "./human.ts";
+import { classifyFailureKind } from "./run-report.ts";
 import { matchesExistingPaper, titleUsableForExistingMatch, type ExistingPaper } from "./match.ts";
 import { isSciSpaceRecordUrl } from "./scispace-record-url.ts";
 import {
@@ -668,7 +669,10 @@ export async function processOnePaper(
       skipStudio: forceSkipStudio,
     });
 
+  delete state.lastFailure;
+  let currentStage = "pipeline";
   try {
+    currentStage = "scispace-upload";
     await runSciSpaceUpload(page, {
       folderUrl: cfg.scispaceFolderUrl,
       pdfPath: item.absPath,
@@ -680,6 +684,7 @@ export async function processOnePaper(
     if (skipStudio) {
       log(`${item.filename}: Studio は開かず、SciSpace メタ / Edu Share を先に進めます`);
     } else {
+      currentStage = "notebooklm";
       try {
         await runNotebookLm(page, {
           homeUrl: cfg.notebooklmUrl,
@@ -705,6 +710,7 @@ export async function processOnePaper(
       throw new Error("ブラウザが閉じられています");
     }
     await assertPageAlive(page);
+    currentStage = "scispace-meta";
     await runSciSpaceMeta(page, {
       folderUrl: cfg.scispaceFolderUrl,
       filename: item.filename,
@@ -713,6 +719,7 @@ export async function processOnePaper(
       pdfPath: item.absPath,
     });
     if (state.eduShareTestUrl && state.filesPaste.trim()) {
+      currentStage = "edushare-scispace-meta";
       await applySciSpaceMetaToPaperPage(page, { paperDir: item.paperDir, state });
     }
     if (needsSciSpaceCardRecapture(state) && !needsLocalVideoFile(state) && !isRetryCooling(state)) {
@@ -743,6 +750,7 @@ export async function processOnePaper(
         log(
           `${item.filename}: 利用量回復待ちのため、できている生成物を Edu Share / SciSpace へ先に載せます`,
         );
+        currentStage = "edushare-upload";
         await runEduShareUpload(page, {
           baseUrl: cfg.eduShareBaseUrl,
           email: cfg.eduShareEmail,
@@ -751,11 +759,13 @@ export async function processOnePaper(
           paperDir: item.paperDir,
           state,
         });
+        currentStage = "edushare-materials";
         await runEduShareMaterials(page, {
           paperDir: item.paperDir,
           state,
           selected,
         });
+        currentStage = "edushare-video";
         await attachEduShareVideo(page, state);
       } else {
         log(`${item.filename}: Notebook 利用量のため生成は止め、SciSpace まで進めました`);
@@ -770,6 +780,7 @@ export async function processOnePaper(
       }
     }
 
+    currentStage = "edushare-upload";
     await runEduShareUpload(page, {
       baseUrl: cfg.eduShareBaseUrl,
       email: cfg.eduShareEmail,
@@ -779,7 +790,9 @@ export async function processOnePaper(
       state,
     });
 
+    currentStage = "edushare-materials";
     await runEduShareMaterials(page, { paperDir: item.paperDir, state, selected });
+    currentStage = "edushare-video";
     await attachEduShareVideo(page, state);
     const pendingStudio = firstPendingStudioStage(state, studioSkipNow());
     if (pendingStudio) {
@@ -799,12 +812,14 @@ export async function processOnePaper(
       saveState(state);
       throw new GenerationWaitingError("nlm-video");
     }
+    currentStage = "verify";
     await verifyEduSharePaper(page, {
       paperDir: item.paperDir,
       state,
       studioSkip: studioSkipNow(),
     });
 
+    delete state.lastFailure;
     moveInboxPdfToPaperDir(item.absPath, item.paperDir);
     markCompleted(state, "done");
     writeDoneMarker(item.paperDir);
@@ -813,11 +828,13 @@ export async function processOnePaper(
   } catch (e) {
     if (isServiceStopError(e)) throw e;
     if (e instanceof GenerationWaitingError) {
+      delete state.lastFailure;
       recordGenerationWaiting(state, e.stage);
       log(`${item.filename}: 生成待ち（${e.stage}）。Chrome を明け渡します`);
       return "waiting";
     }
     if (e instanceof NotebookQuotaPauseError) {
+      delete state.lastFailure;
       state.lastError = "";
       saveState(state);
       log(`${item.filename}: ${e.message}`);
@@ -825,9 +842,8 @@ export async function processOnePaper(
     }
     const msg = firstLine(e);
     state.lastError = msg;
-    saveState(state);
-    logError(`${item.filename}: ${msg}`);
     if (isTargetClosedError(e) && studioKickoffBegun(state, studioSkipNow())) {
+      delete state.lastFailure;
       const stage = firstPendingStudioStage(state, studioSkipNow()) || state.waitingFor || "nlm-video";
       state.waitingFor = stage;
       if (!state.generationStartedAt) state.generationStartedAt = new Date().toISOString();
@@ -835,6 +851,9 @@ export async function processOnePaper(
       log(`${item.filename}: ブラウザ切断のため Studio 再生成はせず、Chrome を明け渡します`);
       return "waiting";
     }
+    state.lastFailure = { stage: currentStage, kind: classifyFailureKind(e) };
+    saveState(state);
+    logError(`${item.filename}: ${msg}`);
     return "failed";
   }
 }

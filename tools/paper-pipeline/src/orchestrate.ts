@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { existsSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -17,6 +18,7 @@ import {
   emptyState,
   isCompleted,
   loadState,
+  saveState,
   studioKickoffBegun,
   studioKickoffSettled,
   type PaperState,
@@ -43,13 +45,20 @@ import { formatStudioGenerateArg, formatStudioGenerateJa, missingStudioStages } 
 
 import { EXIT_LOGIN_REQUIRED } from "./human.ts";
 import {
-  EXIT_EDUSHARE_UNREACHABLE, EXIT_SCISPACE_FOLDER_UNAVAILABLE, parseServiceStop, writeRunReport,
+  addRunFailure,
+  EXIT_EDUSHARE_UNREACHABLE, EXIT_REPEATED_FAILURE, EXIT_SCISPACE_FOLDER_UNAVAILABLE, parseServiceStop, writeRunReport,
   type RunReport, type ServiceStop,
 } from "./run-report.ts";
+import { publicLogPath } from "./scheduled-status.ts";
 import { persistGiveUp, prepareGivenUp, emptyGiveUpTrack, holdWaiting, noteDisconnect, noteFailRound, noteWaiting, type GiveUpTrack } from "./give-up.ts";
 
 const MAX_FAIL_RETRIES = 3;
 const CHROME_UNLOCK_MS = 2_500;
+
+export function repeatedFailureThreshold(raw: string | undefined = process.env.PAPER_PIPELINE_REPEATED_FAILURE_COUNT): number {
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n > 0 ? n : 3;
+}
 
 type Track = {
   item: InboxPdf;
@@ -359,8 +368,8 @@ export async function orchestrate(
     "studioGenerate" | "studioSkip" | "studioGenerateExplicit" | "newestFirst" |
     "exitOnQuota" | "maxWaitingMinutes" | "noRevealLogin" | "fromStage" | "stopOnError"
   >,
-  { repairMeta = false, retryGivenUp = false, report = { completed: 0, failed: 0, gave_up: 0, inbox_count: 0 } }:
-    { repairMeta?: boolean; retryGivenUp?: boolean; report?: RunReport } = {},
+  { repairMeta = false, retryGivenUp = false, report = { completed: 0, failed: 0, gave_up: 0, inbox_count: 0 }, repeatedFailureCount }:
+    { repairMeta?: boolean; retryGivenUp?: boolean; report?: RunReport; repeatedFailureCount?: number } = {},
   deps = { runWorker, sleep },
 ): Promise<number> {
   const rawItems = repairMeta
@@ -428,6 +437,8 @@ export async function orchestrate(
   let stopCode = 0;
   let waitingSince = 0;
   let studioBlocked = false;
+  const repeatLimit = repeatedFailureCount && repeatedFailureCount > 0 ? repeatedFailureCount : repeatedFailureThreshold();
+  let lastFailureStreak: { stage: string; kind: string; papers: Set<string> } | null = null;
   const onStudioQuota = () => {
     if (studioBlocked) return;
     studioBlocked = true;
@@ -515,6 +526,10 @@ export async function orchestrate(
         : `オーケストレータ: worker を呼びます → ${track.item.filename}`,
     );
     const stateBefore = loadPaperState(track.item);
+    if (stateBefore.lastFailure) {
+      delete stateBefore.lastFailure;
+      saveState(stateBefore);
+    }
 
     const harvestOnly = studioBlocked;
     let workerStop: ServiceStop | undefined;
@@ -596,6 +611,7 @@ export async function orchestrate(
         job.status = "done";
         processed.push(track.item.filename);
         report.completed += 1;
+        lastFailureStreak = null;
       } else {
         job.status = "skipped";
         skipped.push(track.item.filename);
@@ -620,6 +636,33 @@ export async function orchestrate(
         `オーケストレータ: ${track.item.filename} はブラウザ切断。Studio 再生成はせず、他の論文の SciSpace / Edu Share を先に回します`,
       );
       continue;
+    }
+    const failure = stateAfter.lastFailure;
+    if (failure?.stage && failure?.kind) {
+      addRunFailure(report, failure.stage, failure.kind);
+      if (lastFailureStreak && lastFailureStreak.stage === failure.stage && lastFailureStreak.kind === failure.kind) {
+        lastFailureStreak.papers.add(track.item.filename);
+      } else {
+        lastFailureStreak = { stage: failure.stage, kind: failure.kind, papers: new Set([track.item.filename]) };
+      }
+      if (lastFailureStreak.papers.size >= repeatLimit) {
+        const failureDir = publicLogPath(join(track.item.paperDir, "failures"), homedir());
+        report.stop = {
+          reason: "repeated_failure",
+          service: null,
+          stage: failure.stage,
+          kind: failure.kind,
+          count: lastFailureStreak.papers.size,
+          failureDir,
+        };
+        stopCode = EXIT_REPEATED_FAILURE;
+        logError(
+          `オーケストレータ: 同じ失敗（${failure.stage} / ${failure.kind}）が別々の論文で ${lastFailureStreak.papers.size} 件連続したため終了します`,
+        );
+        break;
+      }
+    } else {
+      lastFailureStreak = null;
     }
     track.retries += 1;
     warn(

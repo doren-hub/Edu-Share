@@ -69,6 +69,7 @@ export type PaperState = {
   vocabCsvPath: string;
   skippedAlreadyUploaded: boolean;
   lastError: string;
+  lastFailure?: { stage: string; kind: string };
   waitingFor: StageId | "";
   generationStartedAt: string;
   studioStarted: StageId[];

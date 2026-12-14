@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseServiceStop, type RunReport } from "./run-report.ts";
+import { parseServiceStop, sanitizeFailureText, type RunFailure, type RunReport } from "./run-report.ts";
 import {
   applyNotificationResult,
   checkStaleness,
@@ -30,6 +30,19 @@ function isCount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
+function readFailures(value: unknown): RunFailure[] | undefined {
+  if (!Array.isArray(value)) return;
+  const failures: RunFailure[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const stage = typeof rec.stage === "string" ? sanitizeFailureText(rec.stage) : "";
+    const kind = typeof rec.kind === "string" ? sanitizeFailureText(rec.kind) : "";
+    if (stage && kind) failures.push({ stage, kind });
+  }
+  return failures.length > 0 ? failures : undefined;
+}
+
 function readReport(path: string): RunReport | undefined {
   const value = readObject(path);
   if (!value) return;
@@ -41,6 +54,7 @@ function readReport(path: string): RunReport | undefined {
     gave_up: gave_up as number,
     inbox_count: inbox_count as number,
     given_up_count: isCount(value.given_up_count) ? value.given_up_count : undefined,
+    failures: readFailures(value.failures),
     stop: parseServiceStop(value.stop),
     crashed: value.crashed === true ? true : undefined,
   };
