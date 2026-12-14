@@ -241,6 +241,8 @@ test("CLI: --json / --tsv / --rule / --limit / --status / --base-url が動作�
 
 test("globalThis.fetch 差し替えで AI・外部 API を呼ばないことを確かめる", async () => {
   const originalFetch = globalThis.fetch;
+  const originalBaseUrl = process.env.EDU_SHARE_BASE_URL;
+  delete process.env.EDU_SHARE_BASE_URL;
   const calledUrls: string[] = [];
   const payload: RemotePapersMetaPayload = {
     industry_options: ["AI・データ"],
@@ -265,6 +267,11 @@ test("globalThis.fetch 差し替えで AI・外部 API を呼ばないことを�
     assert.deepEqual(calledUrls, ["http://localhost:3000/api/papers/meta"]);
   } finally {
     globalThis.fetch = originalFetch;
+    if (originalBaseUrl !== undefined) {
+      process.env.EDU_SHARE_BASE_URL = originalBaseUrl;
+    } else {
+      delete process.env.EDU_SHARE_BASE_URL;
+    }
   }
 });
 
