@@ -265,3 +265,22 @@ test("GET /api/papers/meta は 1,000 件を超えても .range() で全件を取
   assert.deepEqual(testsQueries[0]?.ranges, [[0, 999]]);
   assert.deepEqual(testsQueries[1]?.ranges, [[1000, 1999]]);
 });
+
+test("GET /api/papers/meta は業界選択肢が空のとき 500 を返す", async () => {
+  const writes: string[] = [];
+  const queries: QueryLog[] = [];
+  const calls: string[] = [];
+
+  const fakeClient = makeFakeSupabase({
+    picklistRows: [],
+    paperPages: [[]],
+    writes,
+    queries,
+  });
+
+  const route = loadRouteModule(fakeClient, calls);
+  const res = await route.GET();
+  assert.equal(res.status, 500);
+  assert.equal(res.headers.get("Cache-Control"), "no-store");
+  assert.deepEqual(writes, []);
+});

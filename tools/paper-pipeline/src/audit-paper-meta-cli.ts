@@ -35,67 +35,77 @@ ${ruleNames}
 export async function runCli(
   argv: string[],
   deps?: { fetchImpl?: typeof fetch; timeoutMs?: number },
-): Promise<{ stdout: string; exitCode: number }> {
-  const { values } = parseArgs({
-    args: argv,
-    options: {
-      "base-url": { type: "string" },
-      status: { type: "string" },
-      rule: { type: "string" },
-      limit: { type: "string" },
-      json: { type: "boolean", default: false },
-      tsv: { type: "boolean", default: false },
-      help: { type: "boolean", short: "h", default: false },
-    },
-    allowPositionals: false,
-  });
+): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  try {
+    const { values } = parseArgs({
+      args: argv,
+      options: {
+        "base-url": { type: "string" },
+        status: { type: "string" },
+        rule: { type: "string" },
+        limit: { type: "string" },
+        json: { type: "boolean", default: false },
+        tsv: { type: "boolean", default: false },
+        help: { type: "boolean", short: "h", default: false },
+      },
+      allowPositionals: false,
+    });
 
-  if (values.help) {
-    return { stdout: help(), exitCode: 0 };
-  }
-
-  let limit: number | undefined;
-  if (values.limit !== undefined) {
-    if (!/^\d+$/.test(values.limit)) {
-      throw new Error(`--limit は 0 以上の整数で指定してください: ${values.limit}`);
+    if (values.help) {
+      return { stdout: help(), stderr: "", exitCode: 0 };
     }
-    limit = Number.parseInt(values.limit, 10);
-  }
 
-  if (values.rule !== undefined) {
-    const valid = AUDIT_RULES.some((r) => r.name === values.rule);
-    if (!valid) {
-      throw new Error(`未知の規則名です: ${values.rule}`);
+    let limit: number | undefined;
+    if (values.limit !== undefined) {
+      if (!/^\d+$/.test(values.limit)) {
+        throw new Error(`--limit は 0 以上の整数で指定してください: ${values.limit}`);
+      }
+      limit = Number.parseInt(values.limit, 10);
     }
-  }
 
-  const result = await runAuditPaperMeta({
-    baseUrl: values["base-url"],
-    statusFilter: values.status,
-    timeoutMs: deps?.timeoutMs,
-    fetchImpl: deps?.fetchImpl,
-  });
+    if (values.rule !== undefined) {
+      const valid = AUDIT_RULES.some((r) => r.name === values.rule);
+      if (!valid) {
+        throw new Error(`未知の規則名です: ${values.rule}`);
+      }
+    }
 
-  if (values.json) {
-    const filtered = filterFindings(result, { rule: values.rule, limit });
-    const out = {
-      ...result,
-      findings: filtered,
-    };
-    return { stdout: JSON.stringify(out, null, 2), exitCode: 0 };
-  }
+    const result = await runAuditPaperMeta({
+      baseUrl: values["base-url"],
+      statusFilter: values.status,
+      timeoutMs: deps?.timeoutMs,
+      fetchImpl: deps?.fetchImpl,
+    });
 
-  if (values.tsv) {
+    if (values.json) {
+      const filtered = filterFindings(result, { rule: values.rule, limit });
+      const out = {
+        ...result,
+        findings: filtered,
+      };
+      return { stdout: JSON.stringify(out, null, 2), stderr: "", exitCode: 0 };
+    }
+
+    if (values.tsv) {
+      return {
+        stdout: formatAuditTsv(result, { rule: values.rule, limit }),
+        stderr: "",
+        exitCode: 0,
+      };
+    }
+
     return {
-      stdout: formatAuditTsv(result, { rule: values.rule, limit }),
+      stdout: formatAuditText(result, { rule: values.rule, limit }),
+      stderr: "",
       exitCode: 0,
     };
+  } catch (err) {
+    return {
+      stdout: "",
+      stderr: err instanceof Error ? err.message : String(err),
+      exitCode: 1,
+    };
   }
-
-  return {
-    stdout: formatAuditText(result, { rule: values.rule, limit }),
-    exitCode: 0,
-  };
 }
 
 const isDirectExecution =
@@ -104,13 +114,9 @@ const isDirectExecution =
   process.argv[1]?.endsWith("audit-paper-meta-cli.js");
 
 if (isDirectExecution) {
-  runCli(process.argv.slice(2))
-    .then(({ stdout, exitCode }) => {
-      console.log(stdout);
-      process.exitCode = exitCode;
-    })
-    .catch((err) => {
-      console.error(err instanceof Error ? err.message : String(err));
-      process.exitCode = 1;
-    });
+  runCli(process.argv.slice(2)).then(({ stdout, stderr, exitCode }) => {
+    if (stdout) console.log(stdout);
+    if (stderr) console.error(stderr);
+    process.exitCode = exitCode;
+  });
 }

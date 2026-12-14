@@ -85,6 +85,9 @@ function isValidPayload(data: unknown): data is RemotePapersMetaPayload {
   if (!Array.isArray(obj.industry_options) || !Array.isArray(obj.papers)) {
     return false;
   }
+  if (obj.industry_options.length === 0) {
+    return false;
+  }
   return obj.papers.every(
     (p) => p && typeof p === "object" && typeof (p as Record<string, unknown>).id === "string",
   );

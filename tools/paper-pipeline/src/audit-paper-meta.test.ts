@@ -73,8 +73,8 @@ test("著者規則: 本文断片・非人名を検出し、正当な人名（反
   // 人数過多 (30超) と 空
   assert.equal(checkAuthorList([], 30)[0]?.rule, "author_empty");
   assert.equal(checkAuthorList(["未設定"], 30)[0]?.rule, "author_empty");
-  const thirtyOne = Array.from({ length: 31 }, (_, i) => `Author ${String.fromCharCode(65 + (i % 26))}`);
-  assert.equal(checkAuthorList(thirtyOne, 30)[0]?.rule, "author_too_many");
+  const thirtyOne = Array.from({ length: 31 }, (_, i) => `Taro Yamada-${i}`);
+  assert.equal(checkAuthorList(thirtyOne, 30).some((h) => h.rule === "author_too_many"), true);
 });
 
 test("題名規則: 壊れた題名を検出し、正当な題名（反例）は誤検出しない", () => {
@@ -239,34 +239,82 @@ test("CLI: --json / --tsv / --rule / --limit / --status / --base-url が動作�
   assert.ok(lines[1]!.includes("https://edu.example.test/tests/r1"));
 });
 
-test("エラー時（接続失敗・200 以外・JSON 形不正）は例外を投げて 0 以外で終わる", async () => {
-  await assert.rejects(
-    () =>
-      fetchPapersMeta({
-        baseUrl: "http://localhost:3000",
-        fetchImpl: async () => {
-          throw new Error("ECONNREFUSED");
-        },
+test("globalThis.fetch 差し替えで AI・外部 API を呼ばないことを確かめる", async () => {
+  const originalFetch = globalThis.fetch;
+  const calledUrls: string[] = [];
+  const payload: RemotePapersMetaPayload = {
+    industry_options: ["AI・データ"],
+    papers: [makePaper()],
+  };
+
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    calledUrls.push(url);
+    if (url !== "http://localhost:3000/api/papers/meta") {
+      throw new Error(`Unexpected external request: ${url}`);
+    }
+    return new Response(JSON.stringify(payload), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as typeof fetch;
+
+  try {
+    const res = await runCli([]);
+    assert.equal(res.exitCode, 0);
+    assert.deepEqual(calledUrls, ["http://localhost:3000/api/papers/meta"]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("エラー時（接続失敗・200 以外・JSON 形不正・業界選択肢空・時間切れ）は exitCode 1 で終わる", async () => {
+  const connErr = await runCli(["--base-url", "http://localhost:3000"], {
+    fetchImpl: async () => {
+      throw new Error("ECONNREFUSED");
+    },
+  });
+  assert.equal(connErr.exitCode, 1);
+  assert.match(connErr.stderr, /接続に失敗/);
+
+  const httpErr = await runCli(["--base-url", "http://localhost:3000"], {
+    fetchImpl: async () => new Response("Internal Error", { status: 500 }),
+  });
+  assert.equal(httpErr.exitCode, 1);
+  assert.match(httpErr.stderr, /HTTP 500/);
+
+  const shapeErr = await runCli(["--base-url", "http://localhost:3000"], {
+    fetchImpl: async () =>
+      new Response(JSON.stringify({ unexpected: true }), { status: 200 }),
+  });
+  assert.equal(shapeErr.exitCode, 1);
+  assert.match(shapeErr.stderr, /形式が想定と異なります/);
+
+  const emptyIndErr = await runCli(["--base-url", "http://localhost:3000"], {
+    fetchImpl: async () =>
+      new Response(JSON.stringify({ industry_options: [], papers: [] }), { status: 200 }),
+  });
+  assert.equal(emptyIndErr.exitCode, 1);
+  assert.match(emptyIndErr.stderr, /形式が想定と異なります/);
+
+  const timeoutErr = await runCli(["--base-url", "http://localhost:3000"], {
+    timeoutMs: 10,
+    fetchImpl: async (_input, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          reject(init.signal?.reason ?? new Error("Aborted"));
+        });
       }),
-    /接続に失敗/,
-  );
+  });
+  assert.equal(timeoutErr.exitCode, 1);
+  assert.match(timeoutErr.stderr, /接続に失敗/);
 
   await assert.rejects(
     () =>
       fetchPapersMeta({
         baseUrl: "http://localhost:3000",
-        fetchImpl: async () => new Response("Internal Error", { status: 500 }),
+        fetchImpl: async () => new Response("bad", { status: 502 }),
       }),
-    /HTTP 500/,
-  );
-
-  await assert.rejects(
-    () =>
-      fetchPapersMeta({
-        baseUrl: "http://localhost:3000",
-        fetchImpl: async () =>
-          new Response(JSON.stringify({ unexpected: true }), { status: 200 }),
-      }),
-    /形式が想定と異なります/,
+    /HTTP 502/,
   );
 });

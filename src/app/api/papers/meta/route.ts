@@ -91,6 +91,13 @@ export async function GET() {
     ),
   );
 
+  if (industryOptions.length === 0) {
+    return NextResponse.json(
+      { error: "業界選択肢が取得できませんでした" },
+      { status: 500, headers: NO_STORE_HEADERS },
+    );
+  }
+
   const allRows: PaperMetaRow[] = [];
   let offset = 0;
 
