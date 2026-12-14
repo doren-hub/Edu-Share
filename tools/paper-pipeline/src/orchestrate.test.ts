@@ -21,6 +21,7 @@ import type { SchedJob } from "./schedule.ts";
 import { emptyState, loadState, saveState, STUDIO_STAGES, type PaperState } from "./state.ts";
 import { EXIT_QUOTA, STUDIO_HARVEST_ONLY_ARG, type NotebookQuotaPause } from "./notebook-quota.ts";
 import { EXIT_REPEATED_FAILURE, type RunReport } from "./run-report.ts";
+import { writeDoneMarker } from "./inbox.ts";
 import { EXIT_LOGIN_REQUIRED } from "./human.ts";
 
 function makeJob(partial: Partial<SchedJob> & Pick<SchedJob, "id">): SchedJob {
@@ -667,7 +668,7 @@ test("種類の違う失敗が混ざる場合や間に完了がある場合は r
         return 1;
       }
       if (call === 4) {
-        writeFileSync(join(paperDir, "done"), "ok");
+        writeDoneMarker(paperDir);
         saveState(state);
         return 0;
       }
@@ -676,7 +677,7 @@ test("種類の違う失敗が混ざる場合や間に完了がある場合は r
         saveState(state);
         return 1;
       }
-      writeFileSync(join(paperDir, "done"), "ok");
+      writeDoneMarker(paperDir);
       saveState(state);
       return 0;
     },
