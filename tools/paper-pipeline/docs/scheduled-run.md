@@ -57,7 +57,11 @@ macOS の launchd を使って `paper-pipeline` を定期実行（例: 1 時間�
 - `repeated_failure`: **1 回の実行の中**で、同じ段階・同じ種類の失敗が**別々の論文で**連続 N 件（既定 3、環境変数 `PAPER_PIPELINE_REPEATED_FAILURE_COUNT`）続いたときに、その場で残りの論文を止めて通知します（画面変更やサイト側の一時障害など、論文固有ではない原因の早期検知用）。最初の N−1 件は通常の再試行カウンタ（メモリ上の `track.retries`）を 1 回ずつ進めますが、N 件目の契機では `track.retries` を進めずに即停止するため、`failed`・`gave_up`・`giveUp`（打ち切り）には数えません（1 本の論文だけが同じ原因で繰り返し失敗した場合は、別々の論文ではないため通常の再試行・打ち切りとして扱います）。通知には段階・種類と最後の失敗記録の場所（`/failures/`）を含めます。
 - `no_progress`: **実行をまたいで**、適格な入力があり完了 0 件だったパイプライン実行が連続 M 回（既定 3、環境変数 `PAPER_PIPELINE_NO_PROGRESS_RUNS`）続いたときに通知します。
 
-macOS では停止時と `ok` に回復した時に、停止 1 件につきそれぞれ 1 回通知します。通知の送信に失敗した場合は `notify_error` と `pending_notification` を残し、次回以降の定期実行または `--watchdog` で送り直します（送信できた通知は二重に送りません）。通知が無効（`PAPER_PIPELINE_NOTIFICATIONS=off` または macOS 以外）のときは失敗として扱わず、再送もしません。状態ファイルには論文やフォルダの URL、認証情報、サービス上のアカウント名を含めません。
+macOS では停止時と `ok` に回復した時に、停止 1 件につきそれぞれ 1 回通知します。`PAPER_PIPELINE_NTFY_URL`（または macOS キーチェーン）を設定すると、macOS 通知に加えてスマートフォン向けのプッシュ通知（[ntfy](https://ntfy.sh)）も送信します（停止は `Priority: high`、回復は `Priority: default`）。
+
+- **送信成功の判定**: プッシュ通知（ntfy）が設定されている場合は、ntfy が HTTP 2xx を返したときに「送れた」とみなします（macOS 通知も併用しますが、macOS 側だけの失敗は警告ログのみにとどめます）。ntfy が 2xx 以外またはタイムアウト（既定 5 秒）のときは `notify_error` と `pending_notification` を残し、次回以降の定期実行または `--watchdog` で送り直します。ntfy が未設定の場合は、従来どおり macOS 通知（`osascript`）の結果で判定します。
+- **停止継続時の再通知**: 停止が続く間は、一定間隔（既定 6 時間、環境変数 `PAPER_PIPELINE_REPEAT_NOTIFY_SECONDS`）ごとに `【再通知】` と `停止開始: <since>`、および対処手順（対象サービスと専用 Chrome の案内）を含めて再度通知します。
+- **無効化と秘匿**: 通知が無効（`PAPER_PIPELINE_NOTIFICATIONS=off`、または ntfy 未設定かつ macOS 以外）のときは失敗として扱わず、再送もしません。状態ファイルやログには論文・フォルダの URL、認証情報、サービス上のアカウント名、ntfy のトピック URL やトークンを含めません。
 
 状態と通知は launchd の `EnvironmentVariables` または cron の環境で設定できます。
 
@@ -68,7 +72,11 @@ macOS では停止時と `ok` に回復した時に、停止 1 件につきそ�
 | `PAPER_PIPELINE_MAX_RUN_SECONDS` | `10800`（3 時間） |
 | `PAPER_PIPELINE_NO_PROGRESS_RUNS` | `3` |
 | `PAPER_PIPELINE_REPEATED_FAILURE_COUNT` | `3` |
+| `PAPER_PIPELINE_REPEAT_NOTIFY_SECONDS` | `21600`（6 時間） |
 | `PAPER_PIPELINE_NOTIFICATIONS` | 通知を有効にする。`off` の場合はログのみ |
+| `PAPER_PIPELINE_NTFY_URL` | なし（未設定時は macOS キーチェーン `paper-pipeline-ntfy-url` を参照） |
+| `PAPER_PIPELINE_NTFY_TOKEN` | なし（未設定時は macOS キーチェーン `paper-pipeline-ntfy-token` を参照） |
+| `PAPER_PIPELINE_NTFY_TIMEOUT_MS` | `5000`（5 秒） |
 
 状態の更新が途絶えたことや 1 回の実行が長引きすぎていることを検知するには、同じスクリプトを `--watchdog` 付きで呼ぶ別の定期ジョブを登録します。launchd の例は [監視用 plist](../launchd/com.edushare.paper-pipeline.watchdog.plist.example) を参照してください。定期実行と監視で同じ状態ファイル、ロック、ログのパスを指定してください。`--watchdog` はロックを取らずに動き、Chrome も起動しません。実行中のロック（`pid` ファイルと更新時刻）を見て `PAPER_PIPELINE_MAX_RUN_SECONDS` を超えて続いていれば `run_too_long` を記録・通知し、実行中でなく最後の終了から `PAPER_PIPELINE_STATUS_MAX_AGE_SECONDS` を超えていれば `not_running` を記録・通知します。また、未送信の通知があれば再送を試みます。初回だけ、最初の監視時刻から猶予を計ります。
 
@@ -234,6 +242,36 @@ launchctl list | grep edushare
 ```bash
 launchctl bootout gui/$(id -u)/com.edushare.paper-pipeline.watchdog
 ```
+
+### 4.7 スマートフォン通知（ntfy）の設定手順（所有者が実施）
+
+停止・回復通知をスマートフォンでも受け取るには、所有者が次の手順で ntfy を設定・購読します（トピック名とトークンは秘密情報として扱い、リポジトリやログに書かないでください）。
+
+1. **スマートフォンへのアプリ導入**:
+   - iOS（App Store）または Android（Google Play / F-Droid）で **ntfy** アプリをインストールします。
+2. **トピックの作成と購読**:
+   - 推測されない長いランダムなトピック名を生成します（例: ターミナルで `openssl rand -hex 24` を実行し、`paper-pipeline-<出力>` のようにします）。
+   - ntfy アプリで「+」からそのトピック名を追加して購読します（自前サーバーを使う場合はサーバー URL も指定します）。
+3. **送信先の設定（launchd 環境変数または macOS キーチェーン）**:
+   - **方法 A: macOS キーチェーンに保存する（推奨・plist に秘密を書かない）**:
+     ```bash
+     security add-generic-password -U -a "$USER" -s "paper-pipeline-ntfy-url" -w "https://ntfy.sh/<ランダムなトピック名>"
+     # 認証付きサーバーでトークンが必要な場合のみ:
+     security add-generic-password -U -a "$USER" -s "paper-pipeline-ntfy-token" -w "<トークン>"
+     ```
+   - **方法 B: launchd の `EnvironmentVariables` に設定する**:
+     - `com.edushare.paper-pipeline.plist` と `com.edushare.paper-pipeline.watchdog.plist` の両方の `EnvironmentVariables` に `PAPER_PIPELINE_NTFY_URL`（必要に応じて `PAPER_PIPELINE_NTFY_TOKEN`）を追加し、ジョブを再読み込みします。
+4. **テスト送信の確認**:
+   - まずは `curl` でスマートフォンに届くか確認します:
+     ```bash
+     curl -m 10 -H "Title: paper-pipeline test" -H "Priority: high" -d "テスト通知です" "https://ntfy.sh/<ランダムなトピック名>"
+     ```
+   - 次に `tools/paper-pipeline` から直接通知関数を呼んで、キーチェーンまたは環境変数の読み込みまでまとめて確認します:
+     ```bash
+     cd tools/paper-pipeline
+     node --input-type=module --import tsx -e 'import { notify } from "./src/notify.ts"; console.log(await notify({ title: "テスト通知", body: "paper-pipeline からの確認です", kind: "stop" }));'
+     # => { status: 'sent' } と表示され、スマートフォンに通知が届けば完了です
+     ```
 
 ---
 

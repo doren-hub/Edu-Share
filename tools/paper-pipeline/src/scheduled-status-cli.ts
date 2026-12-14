@@ -1,12 +1,13 @@
-import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { notify, type NotifyOptions } from "./notify.ts";
 import { parseServiceStop, sanitizeFailureText, type RunFailure, type RunReport } from "./run-report.ts";
 import {
   applyNotificationResult,
   checkStaleness,
+  DEFAULT_REPEAT_NOTIFY_MS,
   finishRun,
   publicLogPath,
   writeStatusAtomically,
@@ -15,6 +16,8 @@ import {
   type ScheduledStatus,
   type StatusNotification,
 } from "./scheduled-status.ts";
+
+export { notify, type NotifyOptions };
 
 function readObject(path: string): Record<string, unknown> | undefined {
   try {
@@ -70,11 +73,11 @@ function isUuid(value: unknown): value is string {
 }
 
 function isNotification(value: unknown): value is StatusNotification {
-  return Boolean(
-    value && typeof value === "object" && !Array.isArray(value) &&
-    typeof (value as StatusNotification).title === "string" &&
-    typeof (value as StatusNotification).body === "string",
-  );
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const rec = value as StatusNotification;
+  return typeof rec.title === "string" &&
+    typeof rec.body === "string" &&
+    (rec.kind === undefined || rec.kind === "stop" || rec.kind === "recovery");
 }
 
 export function readStatus(path: string): ScheduledStatus | undefined {
@@ -135,41 +138,6 @@ function defaultIsProcessAlive(pid: number): boolean {
   }
 }
 
-const notificationScript = `on run argv
-  display notification (item 2 of argv) with title (item 1 of argv)
-end run`;
-
-export interface NotifyOptions {
-  platform?: NodeJS.Platform;
-  notificationsEnv?: string;
-  runOsascript?: (title: string, body: string) => { status: number | null; signal?: NodeJS.Signals | null; error?: Error };
-}
-
-export function notify({ title, body }: StatusNotification, options: NotifyOptions = {}): NotifyResult {
-  const platform = options.platform ?? process.platform;
-  const notificationsEnv = options.notificationsEnv ?? process.env.PAPER_PIPELINE_NOTIFICATIONS;
-  if (platform !== "darwin" || notificationsEnv === "off") {
-    return { status: "disabled" };
-  }
-  const result = options.runOsascript
-    ? options.runOsascript(title, body)
-    : spawnSync("/usr/bin/osascript", ["-e", notificationScript, title, body], {
-        stdio: "ignore",
-        timeout: 5_000,
-      });
-  if (result.error) {
-    const error = result.error.message;
-    console.warn(`macOS 通知を送信できませんでした: ${title} / ${body} (${error})`);
-    return { status: "failed", error };
-  }
-  if (result.status !== 0) {
-    const error = result.signal ? `osascript killed by ${result.signal}` : `osascript exited with status ${result.status ?? "unknown"}`;
-    console.warn(`macOS 通知を送信できませんでした: ${title} / ${body} (${error})`);
-    return { status: "failed", error };
-  }
-  return { status: "sent" };
-}
-
 function positiveInteger(raw: string | undefined, fallback: number): number {
   const number = Number(raw);
   return Number.isSafeInteger(number) && number > 0 ? number : fallback;
@@ -179,7 +147,7 @@ export interface RunStatusCliOptions {
   now?: string;
   env?: NodeJS.ProcessEnv;
   home?: string;
-  notifyFn?: (notification: StatusNotification) => NotifyResult;
+  notifyFn?: (notification: StatusNotification) => Promise<NotifyResult> | NotifyResult;
   isProcessAlive?: (pid: number) => boolean;
 }
 
@@ -221,7 +189,7 @@ function withStatusLock<T>(statusPath: string, fn: () => T): T {
   }
 }
 
-export function runStatusCli(argv: string[], options: RunStatusCliOptions = {}): void {
+export async function runStatusCli(argv: string[], options: RunStatusCliOptions = {}): Promise<void> {
   const [mode, logFile, phaseOrLockDir, code, startedAt, count, reportPath] = argv;
   const env = options.env ?? process.env;
   const home = options.home ?? homedir();
@@ -232,6 +200,7 @@ export function runStatusCli(argv: string[], options: RunStatusCliOptions = {}):
   const now = options.now ?? new Date().toISOString();
   const logPath = publicLogPath(logFile, home);
   const lockDir = mode === "watchdog" ? phaseOrLockDir : undefined;
+  const repeatNotifyMs = positiveInteger(env.PAPER_PIPELINE_REPEAT_NOTIFY_SECONDS, DEFAULT_REPEAT_NOTIFY_MS / 1000) * 1000;
 
   const prepared = withStatusLock(statusPath, () => {
     const previous = readStatus(statusPath);
@@ -244,6 +213,7 @@ export function runStatusCli(argv: string[], options: RunStatusCliOptions = {}):
           previous,
           activeLock,
           positiveInteger(env.PAPER_PIPELINE_MAX_RUN_SECONDS, 10800) * 1000,
+          repeatNotifyMs,
         )
       : finishRun({
           phase: phaseOrLockDir as Parameters<typeof finishRun>[0]["phase"],
@@ -252,7 +222,7 @@ export function runStatusCli(argv: string[], options: RunStatusCliOptions = {}):
           finishedAt: now,
           inboxCount: positiveInteger(count, 0),
           report: phaseOrLockDir === "pipeline" ? readReport(reportPath) : undefined,
-        }, logPath, positiveInteger(env.PAPER_PIPELINE_NO_PROGRESS_RUNS, 3), previous);
+        }, logPath, positiveInteger(env.PAPER_PIPELINE_NO_PROGRESS_RUNS, 3), previous, repeatNotifyMs);
     if (!outcome) return;
     if (!outcome.notification) {
       writeStatusAtomically(statusPath, outcome.status);
@@ -262,8 +232,11 @@ export function runStatusCli(argv: string[], options: RunStatusCliOptions = {}):
   });
 
   if (!prepared) return;
-  const notifyFn = options.notifyFn ?? ((n: StatusNotification) => notify(n, { notificationsEnv: env.PAPER_PIPELINE_NOTIFICATIONS }));
-  const delivery = notifyFn(prepared.outcome.notification!);
+  const notifyFn = options.notifyFn ?? ((n: StatusNotification) => notify(n, {
+    env,
+    notificationsEnv: env.PAPER_PIPELINE_NOTIFICATIONS,
+  }));
+  const delivery = await notifyFn(prepared.outcome.notification!);
   const finalStatus = applyNotificationResult(prepared.outcome.status, delivery, now, prepared.outcome.notification);
 
   withStatusLock(statusPath, () => {
@@ -279,7 +252,7 @@ export function runStatusCli(argv: string[], options: RunStatusCliOptions = {}):
 const isEntrypoint = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isEntrypoint) {
   try {
-    runStatusCli(process.argv.slice(2));
+    await runStatusCli(process.argv.slice(2));
   } catch {
     console.error("定期実行の状態ファイルを更新できませんでした");
     process.exitCode = 1;
