@@ -287,7 +287,12 @@ test("ensureIndustry: 業界が空になったときは state.industry に「業
   }
 });
 
-function otherIndustryPage(initial: string, otherText: string, authorOtherText = "") {
+function otherIndustryPage(
+  initial: string,
+  otherText: string,
+  authorOtherText = "",
+  industryOtherLabel = "業界 1（その他の内容）",
+) {
   let selected = initial;
   const calls: unknown[] = [];
   const fakeSelect = {
@@ -307,13 +312,22 @@ function otherIndustryPage(initial: string, otherText: string, authorOtherText =
       if (sel === "#paper-industry") return fakeSelect;
       if (sel === "label") {
         return {
-          filter: ({ hasText }: { hasText: string }) => ({
-            first: () => ({
-              locator: () => ({
-                inputValue: async () => (hasText.startsWith("業界 1") ? otherText : authorOtherText),
+          filter: ({ hasText }: { hasText: string | RegExp }) => {
+            const matches = (label: string) =>
+              typeof hasText === "string" ? label.includes(hasText) : hasText.test(label);
+            const value = matches(industryOtherLabel)
+              ? otherText
+              : matches("著者 1（その他の内容）")
+                ? authorOtherText
+                : "";
+            return {
+              first: () => ({
+                locator: () => ({
+                  inputValue: async () => value,
+                }),
               }),
-            }),
-          }),
+            };
+          },
         };
       }
       throw new Error(`Unexpected selector: ${sel}`);
@@ -357,6 +371,26 @@ test("ensureIndustry: 「その他」で内容欄に文字があるときはそ�
     assert.equal(getSelected(), "その他");
     assert.equal(calls.length, 0);
     assert.equal(state.industry, "その他（海洋工学）");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("ensureIndustry: 「分野 1（その他の内容）」ラベルでも文字があるときはそのまま残し、空なら未選択へ戻す", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ensure-industry-other-field-"));
+  try {
+    const stateKeep = emptyState({ filename: "x.pdf", inboxPdfPath: "", paperDir: root });
+    const keep = otherIndustryPage("その他", "海洋工学", "", "分野 1（その他の内容）");
+    await ensureIndustry(keep.page, "Unrelated and uncategorized generic document", stateKeep);
+    assert.equal(keep.getSelected(), "その他");
+    assert.equal(keep.calls.length, 0);
+    assert.equal(stateKeep.industry, "その他（海洋工学）");
+
+    const stateClear = emptyState({ filename: "y.pdf", inboxPdfPath: "", paperDir: root });
+    const clear = otherIndustryPage("その他", "", "", "分野 1（その他の内容）");
+    await ensureIndustry(clear.page, "Unrelated and uncategorized generic document", stateClear);
+    assert.equal(clear.getSelected(), "");
+    assert.equal(stateClear.industry, "業界未判定");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

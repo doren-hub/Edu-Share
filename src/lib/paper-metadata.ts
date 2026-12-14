@@ -34,5 +34,5 @@ export function finalizeIndustryPick(
 ):
   | { ok: true; value: string }
   | { ok: false; message: string } {
-  return finalizePickWithOther(choice, other, "業界");
+  return finalizePickWithOther(choice, other, "分野");
 }

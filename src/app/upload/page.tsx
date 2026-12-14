@@ -332,7 +332,7 @@ export default function UploadPage() {
     const warnings = [venueWarning, authorsWarning].filter(Boolean).join("\n");
     if (ok) {
       const base =
-        "貼り付けを反映しました。業界・発表年は任意です。必要なら入力してください。";
+        "貼り付けを反映しました。分野・発表年は任意です。必要なら入力してください。";
       const noted = picklistMsg ? `${base}${picklistMsg}` : base;
       setAutoFillNote(warnings ? `${noted}\n${warnings}` : noted);
     } else {
@@ -496,7 +496,7 @@ export default function UploadPage() {
                 {pastingPaperMeta ? "反映中..." : "貼り付けから項目に反映"}
               </button>
               <p className="text-[11px] leading-relaxed text-zinc-600">
-                タイトル・発表年・掲載・DOI・著者に反映します。TL;DR や説明文は上の説明欄へ。著者名はカンマ区切りで分割し、ピックリストの選択肢にも登録します。業界・発表年は任意です。
+                タイトル・発表年・掲載・DOI・著者に反映します。TL;DR や説明文は上の説明欄へ。著者名はカンマ区切りで分割し、ピックリストの選択肢にも登録します。分野・発表年は任意です。
               </p>
             </div>
             <PaperFormFields

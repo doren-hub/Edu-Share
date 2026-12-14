@@ -251,7 +251,7 @@ export async function POST(req: Request) {
     }
     if (industriesRaw.length > MAX_INDUSTRIES) {
       return NextResponse.json(
-        { error: `業界は${MAX_INDUSTRIES}件までです` },
+        { error: `分野は${MAX_INDUSTRIES}件までです` },
         { status: 400 },
       );
     }
@@ -262,7 +262,7 @@ export async function POST(req: Request) {
       }).map((r) => r.value);
       const indSeen = new Set<string>();
       for (const raw of industriesRaw) {
-        const r = assertStoredPickWithOther(raw, indVals, true, "業界");
+        const r = assertStoredPickWithOther(raw, indVals, true, "分野");
         if (!r.ok) {
           return NextResponse.json({ error: r.message }, { status: 400 });
         }

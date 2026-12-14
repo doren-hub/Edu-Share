@@ -57,7 +57,7 @@ export function TestsMaterialHub({ pastN, paperN }: TestsMaterialHubProps) {
             "論文ベース",
           )}
           <p className="mt-2 flex-1 text-sm leading-6 text-zinc-600">
-            論文PDFから生成したテスト教材を、著者・業界・発表年で絞り込みながら閲覧できます。
+            論文PDFから生成したテスト教材を、著者・分野・発表年で絞り込みながら閲覧できます。
           </p>
           <p className="mt-4 text-xs text-zinc-500">{paperN} 件</p>
           <span className="mt-2 text-sm font-medium text-violet-900 group-hover:underline">

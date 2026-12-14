@@ -232,7 +232,7 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ id: string }>
       }).map((r) => r.value);
       const indSeen = new Set<string>();
       for (const raw of mergedIndustries) {
-        const indOk = assertStoredPickWithOther(raw, indVals, true, "業界");
+        const indOk = assertStoredPickWithOther(raw, indVals, true, "分野");
         if (!indOk.ok) {
           return NextResponse.json({ error: indOk.message }, { status: 400 });
         }
