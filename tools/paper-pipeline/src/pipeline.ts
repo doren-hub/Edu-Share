@@ -206,7 +206,14 @@ export async function repairSciSpaceCardMeta(
   page: Page,
   cfg: AppConfig,
   _existing: ExistingPaper[] = [],
-  deps = {
+  deps: {
+    recoverStuckPage: typeof recoverStuckPage;
+    captureSciSpaceCardMeta: (
+      page: Page,
+      opts: Parameters<typeof captureSciSpaceCardMeta>[1],
+    ) => Promise<number | void>;
+    applySciSpaceMetaToPaperPage: typeof applySciSpaceMetaToPaperPage;
+  } = {
     recoverStuckPage,
     captureSciSpaceCardMeta,
     applySciSpaceMetaToPaperPage,
@@ -214,6 +221,8 @@ export async function repairSciSpaceCardMeta(
 ): Promise<{ updated: string[]; failed: string[] }> {
   const updated: string[] = [];
   const failed: string[] = [];
+  let archivedPdfReadCount = 0;
+  let archivedPdfReadBytes = 0;
   let names: string[] = [];
   try {
     names = readdirSync(cfg.workDir, { withFileTypes: true })
@@ -265,13 +274,18 @@ export async function repairSciSpaceCardMeta(
         continue;
       }
       const pdfPath = resolvePaperPdfPath(state, paperDir);
-      await deps.captureSciSpaceCardMeta(page, {
+      const readBytes = await deps.captureSciSpaceCardMeta(page, {
         folderUrl: cfg.scispaceFolderUrl,
         filename: state.filename,
         paperDir,
         state,
         pdfPath,
+        allowArchivedPdf: true,
       });
+      if (typeof readBytes === "number" && readBytes > 0) {
+        archivedPdfReadCount += 1;
+        archivedPdfReadBytes += readBytes;
+      }
       const oldTitleOk = titleUsableForExistingMatch(before.title, state.filename);
       const newTitleOk = titleUsableForExistingMatch(state.title, state.filename);
       const titleChrome = sciSpaceTitleLooksLikeChrome(state.title);
@@ -339,6 +353,7 @@ export async function repairSciSpaceCardMeta(
       failed.push(state.filename);
     }
   }
+  log(`SciSpace メタ補修: 保管先から読んだ PDF ${archivedPdfReadCount} 件（合計 ${archivedPdfReadBytes} バイト）`);
   return { updated, failed };
 }
 
@@ -360,7 +375,16 @@ export function needsDescriptionRepair(
 export async function repairPaperDescriptions(
   page: Page,
   cfg: AppConfig,
-  deps = {
+  deps: {
+    extractPdfText: typeof extractPdfText;
+    recoverStuckPage: typeof recoverStuckPage;
+    captureSciSpaceCardMeta: (
+      page: Page,
+      opts: Parameters<typeof captureSciSpaceCardMeta>[1],
+    ) => Promise<number | void>;
+    applySciSpaceMetaToPaperPage: typeof applySciSpaceMetaToPaperPage;
+    now: typeof Date.now;
+  } = {
     extractPdfText,
     recoverStuckPage,
     captureSciSpaceCardMeta,

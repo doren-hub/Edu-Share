@@ -30,8 +30,22 @@ export type StudioStageId = (typeof STUDIO_STAGES)[number];
 
 export const SKIP_SLIDES_VIDEO_STAGES: readonly StudioStageId[] = ["nlm-slides", "nlm-video"];
 
+export type ArchivedPdfSkipReason =
+  | "no_record"
+  | "missing"
+  | "unreadable"
+  | "size_mismatch"
+  | "sha256_mismatch";
+
+export type ArchivedPdfSkip = {
+  reason: ArchivedPdfSkipReason;
+  at: string;
+};
+
 export type PaperState = {
   artifactArchive?: ArtifactArchive;
+  /** メタ補修で保管先の PDF を読めなかった理由（次に正しく読めたら消す） */
+  archivedPdfSkip?: ArchivedPdfSkip;
   kickoffFailures?: Partial<Record<StageId, number>>;
   giveUp?: { at: string; reason: string };
   filename: string;
