@@ -269,7 +269,7 @@ launchctl bootout gui/$(id -u)/com.edushare.paper-pipeline.watchdog
    - 次に `tools/paper-pipeline` から直接通知関数を呼んで、キーチェーンまたは環境変数の読み込みまでまとめて確認します:
      ```bash
      cd tools/paper-pipeline
-     node --import tsx -e 'import { notify } from "./src/notify.ts"; console.log(await notify({ title: "テスト通知", body: "paper-pipeline からの確認です", kind: "stop" }));'
+     node --input-type=module --import tsx -e 'import { notify } from "./src/notify.ts"; console.log(await notify({ title: "テスト通知", body: "paper-pipeline からの確認です", kind: "stop" }));'
      # => { status: 'sent' } と表示され、スマートフォンに通知が届けば完了です
      ```
 

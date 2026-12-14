@@ -704,13 +704,22 @@ test("ntfy が 2xx 以外またはタイムアウトのときは osascript が�
   assert.match(after500.notify_error ?? "", /ntfy HTTP 500/);
   assert.ok(after500.pending_notification);
 
-  // 2. タイムアウト（秘密 URL/トークンを含む例外）でも failed になり、ログにも status.json にも秘密が出ない
-  const channelTimeout = createNtfyChannel(
+  // 2. タイムアウト（AbortSignal.timeout）が効いて ntfy timed out として記録される
+  const channelRealTimeout = createNtfyChannel(
     { url: secretUrl, token: secretToken, timeoutMs: 20 },
     {
-      fetchFn: async () => {
-        throw new Error(`request to ${secretUrl} with Bearer ${secretToken} failed: TimeoutError`);
-      },
+      fetchFn: (_input, init) => new Promise((_resolve, reject) => {
+        const signal = init?.signal;
+        if (!signal) {
+          reject(new Error("missing signal"));
+          return;
+        }
+        if (signal.aborted) {
+          reject(signal.reason);
+          return;
+        }
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      }),
     },
   );
   await runStatusCli(["finish", logPath, "pipeline", "15", "2026-12-01T02:00:00Z", "5", reportPath], {
@@ -718,7 +727,30 @@ test("ntfy が 2xx 以外またはタイムアウトのときは osascript が�
     env: { PAPER_PIPELINE_STATUS_PATH: statusPath },
     notifyFn: (n) => notify(n, {
       platform: "darwin",
-      pushChannels: [channelTimeout],
+      pushChannels: [channelRealTimeout],
+      runOsascript: () => ({ status: 0 }),
+    }),
+  });
+  const afterRealTimeout = readStatus(statusPath)!;
+  assert.equal(afterRealTimeout.notified_incident_id, null);
+  assert.match(afterRealTimeout.notify_error ?? "", /ntfy timed out/);
+  assert.ok(afterRealTimeout.pending_notification);
+
+  // 3. 例外メッセージに秘密 URL/トークンが含まれていても、ログにも status.json にも秘密が出ない
+  const channelSecretError = createNtfyChannel(
+    { url: secretUrl, token: secretToken, timeoutMs: 1000 },
+    {
+      fetchFn: async () => {
+        throw new Error(`request to ${secretUrl} with Bearer ${secretToken} failed: ECONNREFUSED`);
+      },
+    },
+  );
+  await runStatusCli(["finish", logPath, "pipeline", "15", "2026-12-01T03:00:00Z", "5", reportPath], {
+    now: "2026-12-01T03:01:00.000Z",
+    env: { PAPER_PIPELINE_STATUS_PATH: statusPath },
+    notifyFn: (n) => notify(n, {
+      platform: "darwin",
+      pushChannels: [channelSecretError],
       runOsascript: () => ({ status: 0 }),
     }),
   });
@@ -790,18 +822,76 @@ test("停止が続くとき決めた間隔で再通知し、間隔の前には�
   });
   assert.equal(sent.length, 2);
 
-  // 5. watchdog でも停止が続けば設定間隔後に再通知する
-  const prev = readStatus(statusPath)!;
-  const stale = checkStaleness(
-    "2026-12-01T13:01:00.000Z",
+  // 5. watchdog (checkStaleness) の retryOrRepeat でも、6 時間未満は送らず、6 時間以上で再通知する
+  const notRunningPrev = checkStaleness(
+    "2026-12-01T10:02:00.000Z",
     7_200_000,
     logPath,
-    prev,
+    readStatus(statusPath)!,
+  )!;
+  const notRunningNotified = {
+    ...notRunningPrev.status,
+    notified_incident_id: notRunningPrev.status.incident_id,
+    notified_at: "2026-12-01T10:02:00.000Z",
+    pending_notification: null,
+  };
+  assert.equal(
+    checkStaleness("2026-12-01T16:01:59.000Z", 7_200_000, logPath, notRunningNotified, undefined, 10_800_000, 21_600_000),
+    undefined,
+  );
+  const watchdogRepeat = checkStaleness(
+    "2026-12-01T16:02:00.000Z",
+    7_200_000,
+    logPath,
+    notRunningNotified,
     undefined,
     10_800_000,
     21_600_000,
   );
-  assert.ok(stale?.notification);
-  assert.match(stale.notification.title, /not_running|更新されていません/);
-  assert.equal(stale.notification.kind, "stop");
+  assert.ok(watchdogRepeat?.notification);
+  assert.match(watchdogRepeat.notification.title, /^【再通知】/);
+  assert.match(watchdogRepeat.notification.body, new RegExp(`停止開始: ${notRunningNotified.since}`));
+  assert.equal(watchdogRepeat.notification.kind, "stop");
+
+  // activeLock がある場合（run_too_long）でも 6 時間未満は undefined、6 時間以上で再通知する
+  const longRunPrev = checkStaleness(
+    "2026-12-01T04:01:00.000Z",
+    7_200_000,
+    logPath,
+    readStatus(statusPath)!,
+    { startedAt: "2026-12-01T01:00:00.000Z" },
+    10_800_000,
+    21_600_000,
+  )!;
+  const longRunNotified = {
+    ...longRunPrev.status,
+    notified_incident_id: longRunPrev.status.incident_id,
+    notified_at: "2026-12-01T04:01:00.000Z",
+    pending_notification: null,
+  };
+  assert.equal(
+    checkStaleness(
+      "2026-12-01T10:00:59.000Z",
+      7_200_000,
+      logPath,
+      longRunNotified,
+      { startedAt: "2026-12-01T01:00:00.000Z" },
+      10_800_000,
+      21_600_000,
+    ),
+    undefined,
+  );
+  const longRunRepeat = checkStaleness(
+    "2026-12-01T10:01:00.000Z",
+    7_200_000,
+    logPath,
+    longRunNotified,
+    { startedAt: "2026-12-01T01:00:00.000Z" },
+    10_800_000,
+    21_600_000,
+  );
+  assert.ok(longRunRepeat?.notification);
+  assert.match(longRunRepeat.notification.title, /^【再通知】/);
+  assert.match(longRunRepeat.notification.body, new RegExp(`停止開始: ${longRunNotified.since}`));
+  assert.equal(longRunRepeat.notification.kind, "stop");
 });
