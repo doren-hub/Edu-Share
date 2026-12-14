@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -173,6 +173,41 @@ test("loadState / saveState: industry（業界未判定を含む）の保存と�
     saveState(state);
     const reloaded = loadState(paperDir, paper({ paperDir }));
     assert.equal(reloaded.industry, "半導体・電子デバイス");
+  } finally {
+    rmSync(paperDir, { recursive: true, force: true });
+  }
+});
+
+test("loadState: state.json の空でない inboxPdfPath を fallback で上書きせず保持し、空や未設定のときだけ fallback を使う", () => {
+  const paperDir = mkdtempSync(join(tmpdir(), "pp-state-inbox-path-"));
+  try {
+    const saved = paper({
+      paperDir,
+      inboxPdfPath: "/inbox/kept.pdf",
+    });
+    saveState(saved);
+
+    const loaded = loadState(
+      paperDir,
+      paper({ paperDir, inboxPdfPath: join(paperDir, "a.pdf") }),
+    );
+    assert.equal(loaded.inboxPdfPath, "/inbox/kept.pdf");
+
+    saveState({ ...saved, inboxPdfPath: "" });
+    const loadedEmpty = loadState(
+      paperDir,
+      paper({ paperDir, inboxPdfPath: join(paperDir, "fallback.pdf") }),
+    );
+    assert.equal(loadedEmpty.inboxPdfPath, join(paperDir, "fallback.pdf"));
+
+    const raw = JSON.parse(readFileSync(join(paperDir, "state.json"), "utf8")) as Record<string, unknown>;
+    delete raw.inboxPdfPath;
+    writeFileSync(join(paperDir, "state.json"), JSON.stringify(raw), "utf8");
+    const loadedMissing = loadState(
+      paperDir,
+      paper({ paperDir, inboxPdfPath: join(paperDir, "fallback-missing.pdf") }),
+    );
+    assert.equal(loadedMissing.inboxPdfPath, join(paperDir, "fallback-missing.pdf"));
   } finally {
     rmSync(paperDir, { recursive: true, force: true });
   }
