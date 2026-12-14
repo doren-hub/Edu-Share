@@ -95,6 +95,87 @@ export function pageLooksLikeLoginWall(url: string, body: string): boolean {
   return false;
 }
 
+export function eduShareHeaderNav(page: Page) {
+  try {
+    const header = page.locator("header");
+    if (typeof header?.getByRole !== "function") return null;
+    const nav = header.getByRole("navigation");
+    return typeof nav?.getByRole === "function" ? nav : null;
+  } catch {
+    return null;
+  }
+}
+
+export type EduShareHeaderAuthState = "signed_in" | "signed_out" | "unknown";
+
+/**
+ * Edu Share のヘッダー (<header><nav>) の AuthBar 表示から現在の認証状態を読む。
+ * 「ログアウト」ボタンが見えれば即 signed_in、「ログイン」または「新規登録」リンクが見えれば signed_out。
+ */
+export async function eduShareHeaderAuthState(page: Page): Promise<EduShareHeaderAuthState> {
+  const nav = eduShareHeaderNav(page);
+  if (!nav) return "unknown";
+  const hasLogout = await nav
+    .getByRole("button", { name: "ログアウト", exact: true })
+    .first()
+    .isVisible({ timeout: 0 })
+    .catch(() => false);
+  if (hasLogout) return "signed_in";
+  const hasLoginLink = await nav
+    .getByRole("link", { name: /^(ログイン|新規登録)$/ })
+    .first()
+    .isVisible({ timeout: 0 })
+    .catch(() => false);
+  return hasLoginLink ? "signed_out" : "unknown";
+}
+
+export async function eduShareHeaderSignedOutNow(page: Page): Promise<boolean> {
+  return (await eduShareHeaderAuthState(page)) === "signed_out";
+}
+
+/**
+ * Edu Share のページが未ログイン状態か判定する。
+ * AuthBar はクライアント側で getUser() 完了まで一瞬「ログイン」「新規登録」を出すため、
+ * ヘッダーで未ログイン表示が見えた場合は confirmMs のあいだ継続することを確かめる。
+ */
+export async function isEduShareSignedOut(
+  page: Page,
+  opts?: { confirmMs?: number; pollMs?: number },
+): Promise<boolean> {
+  let url = "";
+  try {
+    url = page.url();
+  } catch {
+    return false;
+  }
+  const body = await page.locator("body").innerText({ timeout: 5_000 }).catch(() => "");
+  if (pageLooksLikeLoginWall(url, body)) return true;
+
+  const initialState = await eduShareHeaderAuthState(page);
+  if (initialState !== "signed_out") return false;
+
+  const confirmMs = opts?.confirmMs ?? 3_000;
+  const pollMs = Math.max(10, opts?.pollMs ?? 200);
+  if (confirmMs <= 0) return true;
+
+  const deadline = Date.now() + confirmMs;
+  while (Date.now() < deadline) {
+    await sleep(Math.min(pollMs, Math.max(1, deadline - Date.now())));
+    try {
+      if (typeof page.isClosed === "function" && page.isClosed()) return false;
+      url = page.url();
+    } catch {
+      return false;
+    }
+    const nextBody = await page.locator("body").innerText({ timeout: 5_000 }).catch(() => "");
+    if (pageLooksLikeLoginWall(url, nextBody)) return true;
+    const state = await eduShareHeaderAuthState(page);
+    if (state === "signed_in") return false;
+    if (state !== "signed_out") return false;
+  }
+  return true;
+}
+
 export async function looksLikeGoogleLogin(page: Page): Promise<boolean> {
   let url = "";
   try {
@@ -156,7 +237,8 @@ export async function waitUntilUnblocked(page: Page, context: string): Promise<v
       !/^https?:\/\//i.test(page.url()) ||
       (await looksLikeGoogleLogin(page)) ||
       (await looksLikeCaptcha(page)) ||
-      (await looksLikeBotChallenge(page));
+      (await looksLikeBotChallenge(page)) ||
+      (loginService(context, page.url()) === "EduShare" && (await eduShareHeaderSignedOutNow(page)));
     const remaining = limit - (Date.now() - start);
     if (remaining <= 0) break;
     if (!blocked) return;

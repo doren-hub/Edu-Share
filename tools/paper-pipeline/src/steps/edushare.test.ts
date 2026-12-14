@@ -1,14 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LOGIN_WAIT_MINUTES, LoginWaitTimeoutError, NeedVisibleChromeError, setInteractiveUi } from "../human.ts";
+import { isServiceStopError, LOGIN_WAIT_MINUTES, LoginWaitTimeoutError, NeedVisibleChromeError, setInteractiveUi } from "../human.ts";
 import { ServiceUnavailableError } from "../run-report.ts";
-import type { Page } from "playwright";
+import { chromium, type Page } from "playwright";
 import { notebookLmCsvStatusLine } from "../edushare-form.ts";
 import { emptyState, markEduUploaded } from "../state.ts";
-import { ensureIndustry, ensurePaperAuthor, importNotebookLmCsv, notebookLmCsvCardText, runEduShareUpload, usableEduShareTitle, verifyEduSharePaper, waitUntilUploadForm } from "./edushare.ts";
+import { applySciSpaceMetaToPaperPage, ensureIndustry, ensurePaperAuthor, importNotebookLmCsv, notebookLmCsvCardText, runEduShareUpload, usableEduShareTitle, verifyEduSharePaper, waitUntilUploadForm } from "./edushare.ts";
 
 // 見出し → 説明 p → 状態 p → input。両欄の親には rounded クラスがある想定。
 function titleNode(status: string): Element {
@@ -795,4 +796,146 @@ test("Edu Share の HTTP 503 では論文失敗として扱わず実行を止め
   await assert.rejects(runEduShareUpload(page, {
     ...uploadAuth, pdfPath: state.inboxPdfPath, paperDir: state.paperDir, state,
   }), (error) => error instanceof ServiceUnavailableError && error.reason === "edushare_unreachable");
+});
+
+test("applySciSpaceMetaToPaperPage: header nav にログインがある公開論文ページでは 10 分待たずに NeedVisibleChromeError を投げ論文失敗を増やさない", async (t) => {
+  setInteractiveUi(false);
+  t.after(() => setInteractiveUi(true));
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    res.end(`
+      <!doctype html><html lang="ja"><body>
+        <header><nav>
+          <a href="/tests/paper">論文</a>
+          <a href="/auth/login">ログイン</a>
+          <a href="/auth/signup">新規登録</a>
+        </nav></header>
+        <main><h1>公開論文タイトル</h1><p>要約テキスト</p></main>
+      </body></html>
+    `);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const addr = server.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+  const paperUrl = `http://127.0.0.1:${port}/tests/paper-123`;
+
+  const browser = await chromium.launch().catch(async (e) => {
+    if (!String(e).includes("Executable doesn't exist")) throw e;
+    return chromium.launch({ channel: "chrome" });
+  });
+  try {
+    const page = await browser.newPage();
+
+    const paperDir = mkdtempSync(join(tmpdir(), "edushare-meta-"));
+    t.after(() => rmSync(paperDir, { recursive: true, force: true }));
+    const state = emptyState({
+      filename: "paper.pdf",
+      inboxPdfPath: "/inbox/paper.pdf",
+      paperDir,
+    });
+    state.eduShareTestUrl = paperUrl;
+    state.filesPaste = "Title: Sample Paper\nAuthors: Alice\nDOI: 10.1000/test";
+    state.tldr = "This is a useful summary.";
+    const started = Date.now();
+    let caught: unknown;
+    try {
+      await applySciSpaceMetaToPaperPage(page, {
+        paperDir: state.paperDir,
+        state,
+        waitMs: 5_000,
+        pollMs: 20,
+        loginConfirmMs: 60,
+        loginPollMs: 20,
+      });
+    } catch (err) {
+      caught = err;
+    }
+    const elapsed = Date.now() - started;
+    assert.ok(caught instanceof NeedVisibleChromeError, `unexpected error: ${String(caught)}`);
+    assert.equal(caught.context, "Edu Share");
+    assert.equal(isServiceStopError(caught), true);
+    assert.ok(elapsed < 3_000, `10分待たずに終了する想定 (elapsed=${elapsed}ms)`);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("applySciSpaceMetaToPaperPage: ログイン済みなのに「資料情報」が出ないまま期限が来たら「編集する」を押さず理由付きで失敗する", async (t) => {
+  setInteractiveUi(false);
+  t.after(() => setInteractiveUi(true));
+  let editClicks = 0;
+  const page = {
+    url: () => "https://edushare.example.test/tests/paper-123",
+    isClosed: () => false,
+    screenshot: async () => Buffer.from(""),
+    evaluate: async () => null,
+    goto: async () => ({ status: () => 200 }),
+    waitForTimeout: async () => {},
+    getByRole: (role: string, opts?: { name?: string }) => {
+      if (role === "heading" && opts?.name === "資料情報") {
+        return { isVisible: async () => false };
+      }
+      if (role === "alert") {
+        return { first: () => ({ innerText: async () => "" }) };
+      }
+      if (role === "button" && opts?.name === "編集する") {
+        return {
+          click: async () => { editClicks += 1; },
+          isVisible: async () => false,
+        };
+      }
+      return {
+        isVisible: async () => false,
+        click: async () => {},
+        first: () => ({ isVisible: async () => false, innerText: async () => "" }),
+      };
+    },
+    locator: (selector: string) => {
+      if (selector === "header") {
+        return {
+          getByRole: () => ({
+            getByRole: (role: string, opts?: { name?: string | RegExp }) => ({
+              first: () => ({
+                isVisible: async () => role === "button" && opts?.name === "ログアウト",
+              }),
+            }),
+          }),
+        };
+      }
+      if (selector === "body") {
+        return { innerText: async () => "他の人の論文ページ" };
+      }
+      return {
+        scrollIntoViewIfNeeded: async () => {},
+        getByRole: () => ({
+          isVisible: async () => false,
+          click: async () => { editClicks += 1; },
+        }),
+      };
+    },
+  } as unknown as Page;
+
+  const paperDir = mkdtempSync(join(tmpdir(), "edushare-meta-"));
+  t.after(() => rmSync(paperDir, { recursive: true, force: true }));
+  const state = emptyState({
+    filename: "paper.pdf",
+    inboxPdfPath: "/inbox/paper.pdf",
+    paperDir,
+  });
+  state.eduShareTestUrl = "https://edushare.example.test/tests/paper-123";
+  state.filesPaste = "Title: Sample Paper";
+
+  await assert.rejects(
+    applySciSpaceMetaToPaperPage(page, {
+      paperDir: state.paperDir,
+      state,
+      waitMs: 30,
+      pollMs: 10,
+      loginConfirmMs: 10,
+      loginPollMs: 10,
+    }),
+    (err) => err instanceof Error && /資料情報.*表示されませんでした/.test(err.message) && /ログイン済み/.test(err.message),
+  );
+  assert.equal(editClicks, 0);
 });

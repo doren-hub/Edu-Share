@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   humanPauseMode,
+  isEduShareSignedOut,
   pageLooksLikeGoogleLogin,
   pageLooksLikeLoginWall,
   pageLooksLikeBotChallenge,
@@ -10,7 +11,7 @@ import {
   NeedVisibleChromeError,
   waitUntilUnblocked,
 } from "./human.ts";
-import type { Page } from "playwright";
+import { chromium, type Page } from "playwright";
 
 test("humanPauseMode: ヘッドレスは画面付きへ上げる。画面付きは Enter か poll", () => {
   assert.equal(humanPauseMode({ headed: false, stdinIsTty: true }), "promote");
@@ -111,4 +112,95 @@ test("pageLooksLikeBotChallenge: Cloudflare や Turnstile、キャプチャを�
     ),
     false,
   );
+});
+
+test("isEduShareSignedOut: header nav のログイン表示を判定し、本文の文字や遅延切替で誤判定しない", async () => {
+  const browser = await chromium.launch().catch(async (e) => {
+    if (!String(e).includes("Executable doesn't exist")) throw e;
+    return chromium.launch({ channel: "chrome" });
+  });
+  try {
+    const page = await browser.newPage();
+
+    // 1. header nav に「ログイン」「新規登録」があり「ログアウト」が無ければ未ログイン
+    await page.setContent(`
+      <header><nav>
+        <a href="/tests/paper">論文</a>
+        <a href="/auth/login">ログイン</a>
+        <a href="/auth/signup">新規登録</a>
+      </nav></header>
+      <main><h1>論文タイトル</h1></main>
+    `);
+    assert.equal(await isEduShareSignedOut(page, { confirmMs: 120, pollMs: 30 }), true);
+
+    // 2. 本文に「ログイン」の文字やリンクがあっても、header nav に「ログアウト」があればログイン済み
+    await page.setContent(`
+      <header><nav>
+        <a href="/tests/paper">論文</a>
+        <span>user@example.com</span>
+        <button type="button">ログアウト</button>
+      </nav></header>
+      <main>
+        <p>ログインすると機能が使えます</p>
+        <a href="/auth/login">ログイン</a>
+      </main>
+    `);
+    assert.equal(await isEduShareSignedOut(page, { confirmMs: 120, pollMs: 30 }), false);
+
+    // 3. 読み込み直後に一瞬だけ「ログイン」「新規登録」が出て、その後「ログアウト」に切り替わる場合は未ログインにしない
+    await page.setContent(`
+      <header><nav id="auth-nav">
+        <a href="/auth/login">ログイン</a>
+        <a href="/auth/signup">新規登録</a>
+      </nav></header>
+      <main><h1>論文タイトル</h1></main>
+      <script>
+        setTimeout(() => {
+          document.getElementById("auth-nav").innerHTML =
+            '<span>user@example.com</span><button type="button">ログアウト</button>';
+        }, 120);
+      </script>
+    `);
+    assert.equal(await isEduShareSignedOut(page, { confirmMs: 600, pollMs: 40 }), false);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("waitUntilUnblocked: 公開の論文ページのままでは Edu Share のログイン完了と判定しない", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 0 });
+  let checks = 0;
+  const page = {
+    isClosed: () => false,
+    url: () => "http://localhost:3000/tests/paper-1",
+    locator: (selector: string) => {
+      if (selector === "header") {
+        return {
+          getByRole: () => ({
+            getByRole: (role: string, opts?: { name?: string | RegExp }) => ({
+              first: () => ({
+                isVisible: async () => {
+                  if (role === "button" && opts?.name === "ログアウト") return false;
+                  if (role === "link") {
+                    checks += 1;
+                    if (checks >= 2) t.mock.timers.tick(LOGIN_WAIT_MINUTES * 60_000);
+                    return true;
+                  }
+                  return false;
+                },
+              }),
+            }),
+          }),
+        };
+      }
+      return {
+        innerText: async () => "公開の論文ページ",
+        first: () => ({ isVisible: async () => false }),
+      };
+    },
+    title: async () => "EduShare",
+  } as unknown as Page;
+
+  await assert.rejects(waitUntilUnblocked(page, "Edu Share"), (err) =>
+    err instanceof LoginWaitTimeoutError && err.service === "EduShare");
 });
