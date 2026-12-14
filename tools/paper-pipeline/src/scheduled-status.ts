@@ -141,8 +141,8 @@ function applyOutcome(
     nextAction = `打ち切り済みの ${outcome.givenUpCount} 本を確認し、再開する場合は --retry-given-up を付けて実行してください`;
   }
   // A pause, an empty inbox, or a skipped run does not establish recovery,
-  // except run_too_long which ends once the long-running execution finishes idle.
-  const clearLongRun = previous?.reason === "run_too_long" && result === "idle";
+  // except run_too_long which ends once the long-running execution finishes non-stopped.
+  const clearLongRun = previous?.reason === "run_too_long" && result !== "stopped";
   let incidentId = result === "ok" || clearLongRun ? null : previous?.incident_id ?? null;
   let since = result === "ok" || clearLongRun ? null : previous?.since ?? null;
   let notification: StatusNotification | undefined;
@@ -153,7 +153,9 @@ function applyOutcome(
     notification = { title: message, body: nextAction ?? "" };
   } else if (result === "ok" && previous?.incident_id) {
     notification = { title: "論文パイプラインが回復しました", body: "論文の処理が完了しました" };
-  } else if (!clearLongRun && previous?.pending_notification) {
+  } else if (clearLongRun && previous?.incident_id) {
+    notification = { title: "論文パイプラインが回復しました", body: "長時間の実行が終了しました" };
+  } else if (previous?.pending_notification) {
     notification = previous.pending_notification;
   }
   return {

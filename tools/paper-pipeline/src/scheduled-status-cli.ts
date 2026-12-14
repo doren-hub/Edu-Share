@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseServiceStop, type RunReport } from "./run-report.ts";
 import {
@@ -169,6 +169,44 @@ export interface RunStatusCliOptions {
   isProcessAlive?: (pid: number) => boolean;
 }
 
+const sleepArray = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepMs(ms: number): void {
+  Atomics.wait(sleepArray, 0, 0, ms);
+}
+
+function withStatusLock<T>(statusPath: string, fn: () => T): T {
+  mkdirSync(dirname(statusPath), { recursive: true, mode: 0o700 });
+  const lockDir = `${statusPath}.lock`;
+  const deadline = Date.now() + 5_000;
+  while (true) {
+    try {
+      mkdirSync(lockDir, { mode: 0o700 });
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      try {
+        const stats = statSync(lockDir);
+        if (Date.now() - stats.mtimeMs > 30_000) {
+          rmSync(lockDir, { recursive: true, force: true });
+          continue;
+        }
+      } catch {
+        continue;
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(`Timed out waiting for status lock: ${lockDir}`);
+      }
+      sleepMs(10);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    rmSync(lockDir, { recursive: true, force: true });
+  }
+}
+
 export function runStatusCli(argv: string[], options: RunStatusCliOptions = {}): void {
   const [mode, logFile, phaseOrLockDir, code, startedAt, count, reportPath] = argv;
   const env = options.env ?? process.env;
@@ -177,41 +215,51 @@ export function runStatusCli(argv: string[], options: RunStatusCliOptions = {}):
   const statusPath = configured
     ? resolve(configured.startsWith("~/") ? join(home, configured.slice(2)) : configured)
     : join(home, ".local/share/paper-pipeline/status.json");
-  const previous = readStatus(statusPath);
   const now = options.now ?? new Date().toISOString();
   const logPath = publicLogPath(logFile, home);
   const lockDir = mode === "watchdog" ? phaseOrLockDir : undefined;
-  const activeLock = mode === "watchdog" ? inspectActiveLock(lockDir, options.isProcessAlive) : undefined;
-  const outcome = mode === "watchdog"
-    ? checkStaleness(
-        now,
-        positiveInteger(env.PAPER_PIPELINE_STATUS_MAX_AGE_SECONDS, 7200) * 1000,
-        logPath,
-        previous,
-        activeLock,
-        positiveInteger(env.PAPER_PIPELINE_MAX_RUN_SECONDS, 10800) * 1000,
-      )
-    : finishRun({
-        phase: phaseOrLockDir as Parameters<typeof finishRun>[0]["phase"],
-        code: Number(code),
-        startedAt,
-        finishedAt: now,
-        inboxCount: positiveInteger(count, 0),
-        report: phaseOrLockDir === "pipeline" ? readReport(reportPath) : undefined,
-      }, logPath, positiveInteger(env.PAPER_PIPELINE_NO_PROGRESS_RUNS, 3), previous);
-  if (!outcome) return;
+
+  const prepared = withStatusLock(statusPath, () => {
+    const previous = readStatus(statusPath);
+    const activeLock = mode === "watchdog" ? inspectActiveLock(lockDir, options.isProcessAlive) : undefined;
+    const outcome = mode === "watchdog"
+      ? checkStaleness(
+          now,
+          positiveInteger(env.PAPER_PIPELINE_STATUS_MAX_AGE_SECONDS, 7200) * 1000,
+          logPath,
+          previous,
+          activeLock,
+          positiveInteger(env.PAPER_PIPELINE_MAX_RUN_SECONDS, 10800) * 1000,
+        )
+      : finishRun({
+          phase: phaseOrLockDir as Parameters<typeof finishRun>[0]["phase"],
+          code: Number(code),
+          startedAt,
+          finishedAt: now,
+          inboxCount: positiveInteger(count, 0),
+          report: phaseOrLockDir === "pipeline" ? readReport(reportPath) : undefined,
+        }, logPath, positiveInteger(env.PAPER_PIPELINE_NO_PROGRESS_RUNS, 3), previous);
+    if (!outcome) return;
+    if (!outcome.notification) {
+      writeStatusAtomically(statusPath, outcome.status);
+      return;
+    }
+    return { previous, outcome };
+  });
+
+  if (!prepared) return;
   const notifyFn = options.notifyFn ?? ((n: StatusNotification) => notify(n, { notificationsEnv: env.PAPER_PIPELINE_NOTIFICATIONS }));
-  let finalStatus = outcome.status;
-  if (outcome.notification) {
-    const delivery = notifyFn(outcome.notification);
-    finalStatus = applyNotificationResult(finalStatus, delivery, now, outcome.notification);
-  }
-  if (mode === "watchdog") {
-    const current = readStatus(statusPath);
-    if (current?.generated_at !== previous?.generated_at) return;
-    if (finalStatus.reason === "run_too_long" && !inspectActiveLock(lockDir, options.isProcessAlive)) return;
-  }
-  writeStatusAtomically(statusPath, finalStatus);
+  const delivery = notifyFn(prepared.outcome.notification!);
+  const finalStatus = applyNotificationResult(prepared.outcome.status, delivery, now, prepared.outcome.notification);
+
+  withStatusLock(statusPath, () => {
+    if (mode === "watchdog") {
+      const current = readStatus(statusPath);
+      if (current?.generated_at !== prepared.previous?.generated_at) return;
+      if (finalStatus.reason === "run_too_long" && !inspectActiveLock(lockDir, options.isProcessAlive)) return;
+    }
+    writeStatusAtomically(statusPath, finalStatus);
+  });
 }
 
 const isEntrypoint = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);

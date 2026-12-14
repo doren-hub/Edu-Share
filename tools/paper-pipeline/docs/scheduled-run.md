@@ -43,7 +43,7 @@ macOS の launchd を使って `paper-pipeline` を定期実行（例: 1 時間�
 | `completed`, `failed`, `gave_up` | その回の完了、打ち切り以外の失敗、新規打ち切りの件数 |
 | `consecutive_no_progress` | 適格な入力があり完了 0 件だったパイプライン実行の連続回数。生成待ち終了も含み、スキップやサービス停止は加算しません。完了または適格な入力がない回でリセットします |
 | `inbox_count` | その回で確認した処理対象の件数。パイプライン開始前に終了した場合は事前判定で確認できた PDF 件数 |
-| `since`, `incident_id` | 停止を検知した時刻と UUID。同じ原因・サービスで停止が続く間は同じ値。別の原因・サービスで停止した場合、または見送りや待機の後に停止した場合は新しい値。`ok`（および `run_too_long` 後に `idle` で終了した場合）は `null` |
+| `since`, `incident_id` | 停止を検知した時刻と UUID。同じ原因・サービスで停止が続く間は同じ値。別の原因・サービスで停止した場合、または見送りや待機の後に停止した場合は新しい値。`ok`（および `run_too_long` 後に `idle` / `skipped` で終了した場合）は `null` |
 | `notified_incident_id`, `notified_at`, `notify_error`, `pending_notification` | 通知の送信結果（既存の `schema_version: 1` に後方互換で追加）。送信に成功した `incident_id` と時刻、直近の送信失敗理由、未送信のまま再送待ちになっている通知内容。通知が無効（`off` または macOS 以外）の場合は失敗にせず再送もしません |
 | `log_path` | 定期実行ログのローカルパス。ホームは `~` に短縮 |
 

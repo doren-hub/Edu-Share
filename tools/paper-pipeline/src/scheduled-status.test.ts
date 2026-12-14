@@ -351,7 +351,7 @@ test("PAPER_PIPELINE_NOTIFICATIONS=off や非 macOS のときは失敗として�
   assert.equal(osascriptCalls, 0);
 });
 
-test("ロック保持中も --watchdog が動き、上限時間を超えた実行を run_too_long として記録・通知する", (t) => {
+test("ロック保持中も --watchdog が動き、上限時間を超えた実行を run_too_long として記録・通知・再送する", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "pipeline-status-longrun-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const statusPath = join(dir, "status.json");
@@ -368,19 +368,59 @@ test("ロック保持中も --watchdog が動き、上限時間を超えた実�
   writeStatusAtomically(statusPath, prev);
 
   // 1. 2.5 時間経過（maxAge=2h 超えだが maxRun=3h 以内）では not_running にしない
-  let notified = 0;
+  let calls = 0;
+  let shouldFail = false;
+  const env = { PAPER_PIPELINE_STATUS_PATH: statusPath };
+  const notifyFn = () => {
+    calls += 1;
+    return shouldFail ? ({ status: "failed", error: "osascript error" } as const) : ({ status: "sent" } as const);
+  };
   runStatusCli(["watchdog", logFile, lockDir], {
     now: "2026-12-01T03:30:00.000Z",
-    env: { PAPER_PIPELINE_STATUS_PATH: statusPath },
-    notifyFn: () => {
-      notified += 1;
-      return { status: "sent" };
-    },
+    env,
+    notifyFn,
   });
   assert.equal(readStatus(statusPath)!.reason, "completed");
-  assert.equal(notified, 0);
+  assert.equal(calls, 0);
 
-  // 2. 3 時間 1 分経過 -> run_too_long として記録・通知（実スクリプト経由でもロックを奪わずに動く）
+  // 2. 3 時間 1 分経過 -> run_too_long として記録・通知（初回失敗 -> 2 回目で再送 -> 3 回目は重複しない）
+  shouldFail = true;
+  runStatusCli(["watchdog", logFile, lockDir], {
+    now: "2026-12-01T04:01:00.000Z",
+    env,
+    notifyFn,
+  });
+  const afterFail = readStatus(statusPath)!;
+  assert.equal(afterFail.result, "stopped");
+  assert.equal(afterFail.reason, "run_too_long");
+  assert.equal(calls, 1);
+  assert.ok(afterFail.pending_notification);
+  assert.match(afterFail.notify_error ?? "", /osascript error/);
+
+  shouldFail = false;
+  runStatusCli(["watchdog", logFile, lockDir], {
+    now: "2026-12-01T04:16:00.000Z",
+    env,
+    notifyFn,
+  });
+  const longStatus = readStatus(statusPath)!;
+  assert.equal(calls, 2);
+  assert.equal(longStatus.notified_incident_id, longStatus.incident_id);
+  assert.equal(longStatus.pending_notification, null);
+  assert.equal(longStatus.notify_error, null);
+
+  // 3 回目の監視では二重に送らない
+  runStatusCli(["watchdog", logFile, lockDir], {
+    now: "2026-12-01T04:31:00.000Z",
+    env,
+    notifyFn,
+  });
+  assert.equal(calls, 2);
+
+  // 3. 実スクリプト経由でもロックを奪わずに run_too_long を記録できる
+  writeStatusAtomically(statusPath, prev);
+  const tenSecondsAgo = new Date(Date.now() - 10_000);
+  utimesSync(pidPath, tenSecondsAgo, tenSecondsAgo);
   const result = spawnSync(
     "bash",
     ["scripts/scheduled-run.sh", "--watchdog"],
@@ -389,7 +429,7 @@ test("ロック保持中も --watchdog が動き、上限時間を超えた実�
       env: {
         ...process.env,
         PAPER_PIPELINE_STATUS_PATH: statusPath,
-        PAPER_PIPELINE_MAX_RUN_SECONDS: "10800",
+        PAPER_PIPELINE_MAX_RUN_SECONDS: "1",
         PAPER_PIPELINE_NOTIFICATIONS: "off",
         SCHEDULED_LOCK_DIR: lockDir,
         SCHEDULED_LOG_FILE: logFile,
@@ -398,14 +438,10 @@ test("ロック保持中も --watchdog が動き、上限時間を超えた実�
     },
   );
   assert.equal(result.status, 0, result.stderr);
-  const longStatus = readStatus(statusPath)!;
-  assert.equal(longStatus.result, "stopped");
-  assert.equal(longStatus.reason, "run_too_long");
-  assert.ok(longStatus.incident_id);
-  // ロックディレクトリは watchdog によって削除されていないこと
+  assert.equal(readStatus(statusPath)!.reason, "run_too_long");
   assert.equal(readFileSync(pidPath, "utf8").trim(), String(process.pid));
 
-  // 3. 本体が idle で終了したら run_too_long のインシデントを解消する
+  // 4. 本体が idle または skipped で終了したら run_too_long のインシデントを解消し、回復通知を出す
   const afterIdle = finishRun(
     run({ startedAt: "2026-12-01T01:00:00Z", finishedAt: "2026-12-01T04:10:00.000Z", report: { ...pending, inbox_count: 0 } }),
     logPath,
@@ -415,6 +451,19 @@ test("ロック保持中も --watchdog が動き、上限時間を超えた実�
   assert.equal(afterIdle.status.result, "idle");
   assert.equal(afterIdle.status.incident_id, null);
   assert.equal(afterIdle.status.since, null);
+  assert.match(afterIdle.notification?.title ?? "", /回復/);
+  assert.match(afterIdle.notification?.body ?? "", /長時間の実行が終了/);
+
+  const afterSkipped = finishRun(
+    run({ phase: "dry_run", code: 0, startedAt: "2026-12-01T01:00:00Z", finishedAt: "2026-12-01T04:10:00.000Z" }),
+    logPath,
+    3,
+    longStatus,
+  );
+  assert.equal(afterSkipped.status.result, "skipped");
+  assert.equal(afterSkipped.status.incident_id, null);
+  assert.equal(afterSkipped.status.since, null);
+  assert.match(afterSkipped.notification?.body ?? "", /長時間の実行が終了/);
 });
 
 test("not_running のあとでも送れていない通知を送り直し、watchdog は本体の finish を上書きしない", (t) => {
