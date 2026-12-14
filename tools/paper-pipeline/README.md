@@ -275,3 +275,25 @@ npm run download-cleanup -- --profile '<chrome-profile-directory>' --work '<work
 
 対応不明（unmatched）のファイルは古くても一覧表示だけで残します。経過日数だけでの削除はしません。
 この実装の開発・テストでは一時フォルダだけを使用し、実データの片付けは所有者が行います。
+
+## 論文メタの点検（AI を使わない一覧確認）
+
+目的に応じてコマンドを使い分けます。
+
+- **`npm run audit-paper-meta`（Edu Share 実データの点検）**: Edu Share の公開 API（`GET /api/papers/meta`）から現在登録されている論文のメタ情報を読み取り専用で取得し、著者・題名・業界・出版年・DOI・掲載誌・説明文を規則で点検します。AI や外部 API は呼ばず、Chrome も開きません。Edu Share 上の実際の状態を確認したいときはこちらを使います。
+- **`npm run audit-authors` / `npm run audit-dois`（手元の状態ファイルの点検）**: パイプライン作業フォルダ内の `work/<論文>/state.json`（と手元の PDF）だけを読み、未設定・重複などを点検します。パイプラインの手元状態を調べたいときに使います。
+
+```sh
+# Edu Share の論文メタを点検（既定は EDU_SHARE_BASE_URL または http://localhost:3000）
+npm run audit-paper-meta
+
+# 接続先や対象ステータス、規則を指定
+npm run audit-paper-meta -- --base-url http://localhost:3000 --status ready
+npm run audit-paper-meta -- --rule author_prose_fragment --limit 20
+
+# 機械処理向け JSON / 表計算ソフト向け TSV 出力
+npm run audit-paper-meta -- --json
+npm run audit-paper-meta -- --tsv
+```
+
+このコマンドは読み取り専用であり、問題が見つかっても終了コード 0 で終了します（接続失敗・時間切れ・HTTP エラー・応答 JSON の形式不正時のみ 0 以外で終了）。見つかった値の修正は自動では行いません。なお、`GET /api/papers/meta` はログイン不要の公開データ（RLS 準拠）のみを返すため、公開されていない準備中の論文は環境によっては含まれません。
