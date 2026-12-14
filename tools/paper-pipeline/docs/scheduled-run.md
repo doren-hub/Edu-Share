@@ -50,8 +50,12 @@ macOS の launchd を使って `paper-pipeline` を定期実行（例: 1 時間�
 `reason` の値は次のとおりです。
 
 - `completed`、`inbox_empty`、`pending`、`dry_run`、`already_running`、`awaiting_first_run`
-- `login_required`、`scispace_folder_unavailable`、`edushare_unreachable`、`quota`、`all_given_up`、`no_progress`、`crashed`、`interrupted`、`not_running`、`run_too_long`
+- `login_required`、`scispace_folder_unavailable`、`edushare_unreachable`、`quota`、`all_given_up`、`repeated_failure`、`no_progress`、`crashed`、`interrupted`、`not_running`、`run_too_long`
 - `quota_unavailable`、`inbox_error`、`process_check_error`、`fill_permission`
+
+`repeated_failure` と `no_progress` の使い分け:
+- `repeated_failure`: **1 回の実行の中**で、同じ段階・同じ種類の失敗が連続 N 件（既定 3、環境変数 `PAPER_PIPELINE_REPEATED_FAILURE_COUNT`）続いたときに、その場で残りの論文を止めて通知します（画面変更やサイト側の一時障害など、論文固有ではない原因の早期検知用）。この停止では原因が論文ではないため、停止の契機となった失敗は論文の失敗回数（`failed`）・打ち切り（`gave_up` / `giveUp`）には数えません。通知には段階・種類と最後の失敗記録の場所（`/failures/`）を含めます。
+- `no_progress`: **実行をまたいで**、適格な入力があり完了 0 件だったパイプライン実行が連続 M 回（既定 3、環境変数 `PAPER_PIPELINE_NO_PROGRESS_RUNS`）続いたときに通知します。
 
 macOS では停止時と `ok` に回復した時に、停止 1 件につきそれぞれ 1 回通知します。通知の送信に失敗した場合は `notify_error` と `pending_notification` を残し、次回以降の定期実行または `--watchdog` で送り直します（送信できた通知は二重に送りません）。通知が無効（`PAPER_PIPELINE_NOTIFICATIONS=off` または macOS 以外）のときは失敗として扱わず、再送もしません。状態ファイルには論文やフォルダの URL、認証情報、サービス上のアカウント名を含めません。
 
@@ -63,6 +67,7 @@ macOS では停止時と `ok` に回復した時に、停止 1 件につきそ�
 | `PAPER_PIPELINE_STATUS_MAX_AGE_SECONDS` | `7200`（2 時間） |
 | `PAPER_PIPELINE_MAX_RUN_SECONDS` | `10800`（3 時間） |
 | `PAPER_PIPELINE_NO_PROGRESS_RUNS` | `3` |
+| `PAPER_PIPELINE_REPEATED_FAILURE_COUNT` | `3` |
 | `PAPER_PIPELINE_NOTIFICATIONS` | 通知を有効にする。`off` の場合はログのみ |
 
 状態の更新が途絶えたことや 1 回の実行が長引きすぎていることを検知するには、同じスクリプトを `--watchdog` 付きで呼ぶ別の定期ジョブを登録します。launchd の例は [監視用 plist](../launchd/com.edushare.paper-pipeline.watchdog.plist.example) を参照してください。定期実行と監視で同じ状態ファイル、ロック、ログのパスを指定してください。`--watchdog` はロックを取らずに動き、Chrome も起動しません。実行中のロック（`pid` ファイルと更新時刻）を見て `PAPER_PIPELINE_MAX_RUN_SECONDS` を超えて続いていれば `run_too_long` を記録・通知し、実行中でなく最後の終了から `PAPER_PIPELINE_STATUS_MAX_AGE_SECONDS` を超えていれば `not_running` を記録・通知します。また、未送信の通知があれば再送を試みます。初回だけ、最初の監視時刻から猶予を計ります。

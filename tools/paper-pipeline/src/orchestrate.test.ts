@@ -20,7 +20,7 @@ import {
 import type { SchedJob } from "./schedule.ts";
 import { emptyState, loadState, saveState, STUDIO_STAGES, type PaperState } from "./state.ts";
 import { EXIT_QUOTA, STUDIO_HARVEST_ONLY_ARG, type NotebookQuotaPause } from "./notebook-quota.ts";
-import type { RunReport } from "./run-report.ts";
+import { EXIT_REPEATED_FAILURE, type RunReport } from "./run-report.ts";
 import { EXIT_LOGIN_REQUIRED } from "./human.ts";
 
 function makeJob(partial: Partial<SchedJob> & Pick<SchedJob, "id">): SchedJob {
@@ -570,4 +570,120 @@ test("waiting worker は未開始段階が残っていても再確認時刻ま�
   assert.equal(nextWaitingCheckAt("nlm-video", 0, 100), 60_100);
   assert.equal(nextWaitingCheckAt("nlm-video", 180_100, 100), 180_100);
   assert.equal(nextWaitingCheckAt("nlm-quiz", 0, 100), 20_100);
+});
+
+test("同じ段階・同じ種類の失敗が連続 N 件で実行を止め、論文の失敗回数・打ち切りを増やさない", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pp-repeated-fail-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const inboxDir = join(dir, "inbox");
+  const workDir = join(dir, "work");
+  mkdirSync(inboxDir);
+  for (const stem of ["a", "b", "c", "d"]) {
+    writeFileSync(join(inboxDir, `${stem}.pdf`), "%PDF-1.4 dummy");
+  }
+  const attempted: string[] = [];
+  const report: RunReport = { completed: 0, failed: 0, gave_up: 0, inbox_count: 0 };
+  const prevEnv = process.env.PAPER_PIPELINE_REPEATED_FAILURE_COUNT;
+  process.env.PAPER_PIPELINE_REPEATED_FAILURE_COUNT = "3";
+  t.after(() => {
+    if (prevEnv === undefined) delete process.env.PAPER_PIPELINE_REPEATED_FAILURE_COUNT;
+    else process.env.PAPER_PIPELINE_REPEATED_FAILURE_COUNT = prevEnv;
+  });
+  const code = await orchestrate({
+    inboxDir, workDir, holdDir: join(dir, "hold"), duplicatesDir: join(dir, "duplicates"),
+    onlyFilename: "", headed: false, studioGenerate: [...STUDIO_STAGES], studioSkip: [],
+    studioGenerateExplicit: false, newestFirst: false, exitOnQuota: true, maxWaitingMinutes: 0,
+    noRevealLogin: true, fromStage: null, stopOnError: false, ignoreNotebookQuota: true,
+    notebookQuotaUrls: [], notebookQuotaFiles: [], notebookShortStopPercent: 85,
+    notebookWeeklyStopPercent: 100,
+  }, { report }, {
+    sleep: async () => {},
+    runWorker: async (args) => {
+      const filename = args[args.indexOf("--only") + 1];
+      attempted.push(filename);
+      const stem = filename.replace(/\.pdf$/, "");
+      const paperDir = join(workDir, stem);
+      mkdirSync(paperDir, { recursive: true });
+      const state = emptyState({ filename, inboxPdfPath: join(inboxDir, filename), paperDir });
+      state.lastError = "locator.click: Timeout 30000ms exceeded.";
+      state.lastFailure = { stage: "edushare-scispace-meta", kind: "timeout:locator.click" };
+      saveState(state);
+      return 1;
+    },
+  });
+  assert.equal(code, EXIT_REPEATED_FAILURE);
+  assert.equal(attempted.length, 3);
+  assert.equal(report.failed, 0);
+  assert.equal(report.gave_up, 0);
+  assert.equal(report.failures?.length, 3);
+  assert.deepEqual(report.failures?.[0], { stage: "edushare-scispace-meta", kind: "timeout:locator.click" });
+  assert.equal(report.stop?.reason, "repeated_failure");
+  if (report.stop?.reason === "repeated_failure") {
+    assert.equal(report.stop.stage, "edushare-scispace-meta");
+    assert.equal(report.stop.kind, "timeout:locator.click");
+    assert.equal(report.stop.count, 3);
+    assert.ok(report.stop.failureDir?.endsWith("/failures"));
+  }
+  for (const stem of ["a", "b", "c", "d"]) {
+    const state = loadState(join(workDir, stem), emptyState({
+      filename: `${stem}.pdf`,
+      inboxPdfPath: join(inboxDir, `${stem}.pdf`),
+      paperDir: join(workDir, stem),
+    }));
+    assert.equal(state.giveUp, undefined);
+  }
+});
+
+test("種類の違う失敗が混ざる場合や間に完了がある場合は repeated_failure で止めない", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pp-repeated-reset-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const inboxDir = join(dir, "inbox");
+  const workDir = join(dir, "work");
+  mkdirSync(inboxDir);
+  for (const stem of ["a", "b", "c", "d"]) {
+    writeFileSync(join(inboxDir, `${stem}.pdf`), "%PDF-1.4 dummy");
+  }
+  const report: RunReport = { completed: 0, failed: 0, gave_up: 0, inbox_count: 0 };
+  let call = 0;
+  const code = await orchestrate({
+    inboxDir, workDir, holdDir: join(dir, "hold"), duplicatesDir: join(dir, "duplicates"),
+    onlyFilename: "", headed: false, studioGenerate: [...STUDIO_STAGES], studioSkip: [],
+    studioGenerateExplicit: false, newestFirst: false, exitOnQuota: true, maxWaitingMinutes: 0,
+    noRevealLogin: true, fromStage: null, stopOnError: false, ignoreNotebookQuota: true,
+    notebookQuotaUrls: [], notebookQuotaFiles: [], notebookShortStopPercent: 85,
+    notebookWeeklyStopPercent: 100,
+  }, { report, repeatedFailureCount: 2 }, {
+    sleep: async () => {},
+    runWorker: async (args) => {
+      call += 1;
+      const filename = args[args.indexOf("--only") + 1];
+      const stem = filename.replace(/\.pdf$/, "");
+      const paperDir = join(workDir, stem);
+      mkdirSync(paperDir, { recursive: true });
+      const state = emptyState({ filename, inboxPdfPath: join(inboxDir, filename), paperDir });
+      if (call === 2) {
+        state.lastFailure = { stage: "scispace-meta", kind: "other_error" };
+        saveState(state);
+        return 1;
+      }
+      if (call === 4) {
+        writeFileSync(join(paperDir, "done"), "ok");
+        saveState(state);
+        return 0;
+      }
+      if (call <= 5) {
+        state.lastFailure = { stage: "edushare-scispace-meta", kind: "timeout:locator.click" };
+        saveState(state);
+        return 1;
+      }
+      writeFileSync(join(paperDir, "done"), "ok");
+      saveState(state);
+      return 0;
+    },
+  });
+  assert.equal(code, 0);
+  assert.equal(report.stop, undefined);
+  assert.equal(report.completed, 4);
+  assert.equal(report.failed, 0);
+  assert.equal(report.failures?.length, 4);
 });

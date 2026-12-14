@@ -12,7 +12,14 @@ import {
   type RunFinish,
 } from "./scheduled-status.ts";
 import { notify, readStatus, runStatusCli } from "./scheduled-status-cli.ts";
-import { EXIT_EDUSHARE_UNREACHABLE, EXIT_SCISPACE_FOLDER_UNAVAILABLE, type LoginService } from "./run-report.ts";
+import {
+  classifyFailureKind,
+  EXIT_EDUSHARE_UNREACHABLE,
+  EXIT_REPEATED_FAILURE,
+  EXIT_SCISPACE_FOLDER_UNAVAILABLE,
+  writeRunReport,
+  type LoginService,
+} from "./run-report.ts";
 
 const startedAt = "2026-12-01T01:00:00Z";
 const finishedAt = "2026-12-01T01:01:00.000Z";
@@ -517,4 +524,72 @@ test("not_running のあとでも送れていない通知を送り直し、watch
   const current = readStatus(statusPath)!;
   assert.equal(current.reason, "completed");
   assert.equal(current.generated_at, "2026-12-01T04:59:59.000Z");
+});
+
+test("repeated_failure で停止すると status.json が stopped・repeated_failure になり、段階・種類・/failures/ が通知される", () => {
+  const { status, notification } = finishRun(run({
+    code: EXIT_REPEATED_FAILURE,
+    report: {
+      ...pending,
+      failures: [
+        { stage: "edushare-scispace-meta", kind: "timeout:locator.click" },
+        { stage: "edushare-scispace-meta", kind: "timeout:locator.click" },
+        { stage: "edushare-scispace-meta", kind: "timeout:locator.click" },
+      ],
+      stop: {
+        reason: "repeated_failure",
+        service: null,
+        stage: "edushare-scispace-meta",
+        kind: "timeout:locator.click",
+        count: 3,
+        failureDir: "~/work/paper-c/failures",
+      },
+    },
+  }), logPath, 3);
+  assert.equal(status.result, "stopped");
+  assert.equal(status.reason, "repeated_failure");
+  assert.equal(status.consecutive_no_progress, 0);
+  assert.ok(notification);
+  assert.match(notification.title, /edushare-scispace-meta/);
+  assert.match(notification.title, /timeout:locator\.click/);
+  assert.match(notification.body, /~\/work\/paper-c\/failures/);
+});
+
+test("classifyFailureKind と writeRunReport は URL や認証情報を除去する", (t) => {
+  assert.equal(
+    classifyFailureKind(new Error("locator.click: Timeout 30000ms exceeded. https://secret.example.com/token=abc")),
+    "timeout:locator.click",
+  );
+  const kindWithSecrets = classifyFailureKind(
+    new Error("Failed at https://edushare.example.com/papers/123?token=xyz for user@example.com Bearer secret123 password=pw paper-a.pdf"),
+  );
+  assert.doesNotMatch(kindWithSecrets, /https?:\/\//);
+  assert.doesNotMatch(kindWithSecrets, /user@example\.com/);
+  assert.doesNotMatch(kindWithSecrets, /secret123/);
+  assert.doesNotMatch(kindWithSecrets, /password=/);
+  assert.doesNotMatch(kindWithSecrets, /paper-a\.pdf/);
+
+  const dir = mkdtempSync(join(tmpdir(), "pp-run-report-sanitize-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const reportPath = join(dir, "run-result.json");
+  const prev = process.env.PAPER_PIPELINE_RUN_REPORT_PATH;
+  process.env.PAPER_PIPELINE_RUN_REPORT_PATH = reportPath;
+  t.after(() => {
+    if (prev === undefined) delete process.env.PAPER_PIPELINE_RUN_REPORT_PATH;
+    else process.env.PAPER_PIPELINE_RUN_REPORT_PATH = prev;
+  });
+  writeRunReport({
+    completed: 0,
+    failed: 0,
+    gave_up: 0,
+    inbox_count: 1,
+    failures: [{
+      stage: "edushare-upload https://example.com/secret",
+      kind: "auth error token=abc123 user@example.com",
+    }],
+  });
+  const raw = readFileSync(reportPath, "utf8");
+  assert.doesNotMatch(raw, /https?:\/\//);
+  assert.doesNotMatch(raw, /abc123/);
+  assert.doesNotMatch(raw, /user@example\.com/);
 });
