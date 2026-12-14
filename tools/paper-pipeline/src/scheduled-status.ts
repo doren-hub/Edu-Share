@@ -29,6 +29,7 @@ const details = {
   crashed: ["定期実行中にエラーが発生しました", "定期実行のログを確認してください"],
   interrupted: ["定期実行が中断されました", "中断の原因を確認し、次回の実行を確認してください"],
   not_running: ["定期実行の状態が更新されていません", "定期実行のジョブとログを確認してください"],
+  run_too_long: ["定期実行が上限時間を超えて続いています", "実行中のプロセスと定期実行のログを確認してください"],
 } as const;
 
 type Reason = keyof typeof details;
@@ -49,6 +50,10 @@ export interface ScheduledStatus extends Counts {
   consecutive_no_progress: number;
   since: string | null;
   incident_id: string | null;
+  notified_incident_id: string | null;
+  notified_at: string | null;
+  notify_error: string | null;
+  pending_notification: StatusNotification | null;
   log_path: string;
 }
 
@@ -62,6 +67,30 @@ export interface RunFinish {
 }
 
 export type StatusNotification = { title: string; body: string };
+
+export type NotifyResult =
+  | { status: "sent" }
+  | { status: "disabled" }
+  | { status: "failed"; error: string };
+
+export interface ActiveRunLock {
+  startedAt: string;
+}
+
+type StatusBase = Omit<
+  ScheduledStatus,
+  | "result"
+  | "reason"
+  | "service"
+  | "message"
+  | "next_action"
+  | "incident_id"
+  | "since"
+  | "notified_incident_id"
+  | "notified_at"
+  | "notify_error"
+  | "pending_notification"
+>;
 
 const stopped = (reason: Reason, service?: LoginService | null): Outcome => ({ result: "stopped", reason, service });
 
@@ -96,7 +125,7 @@ function classifyRun(run: RunFinish, streak: number, threshold: number): Outcome
 }
 
 function applyOutcome(
-  base: Omit<ScheduledStatus, "result" | "reason" | "service" | "message" | "next_action" | "incident_id" | "since">,
+  base: StatusBase,
   outcome: Outcome,
   previous?: ScheduledStatus,
   incidentStart = base.generated_at,
@@ -111,9 +140,11 @@ function applyOutcome(
     message = `inbox の論文 ${outcome.givenUpCount} 本がすべて打ち切り済みです`;
     nextAction = `打ち切り済みの ${outcome.givenUpCount} 本を確認し、再開する場合は --retry-given-up を付けて実行してください`;
   }
-  // A pause, an empty inbox, or a skipped run does not establish recovery.
-  let incidentId = result === "ok" ? null : previous?.incident_id ?? null;
-  let since = result === "ok" ? null : previous?.since ?? null;
+  // A pause, an empty inbox, or a skipped run does not establish recovery,
+  // except run_too_long which ends once the long-running execution finishes non-stopped.
+  const clearLongRun = previous?.reason === "run_too_long" && result !== "stopped";
+  let incidentId = result === "ok" || clearLongRun ? null : previous?.incident_id ?? null;
+  let since = result === "ok" || clearLongRun ? null : previous?.since ?? null;
   let notification: StatusNotification | undefined;
   const sameStop = previous?.result === "stopped" && previous.reason === reason && previous.service === service;
   if (result === "stopped" && (!incidentId || !sameStop)) {
@@ -122,10 +153,56 @@ function applyOutcome(
     notification = { title: message, body: nextAction ?? "" };
   } else if (result === "ok" && previous?.incident_id) {
     notification = { title: "論文パイプラインが回復しました", body: "論文の処理が完了しました" };
+  } else if (clearLongRun && previous?.incident_id) {
+    notification = { title: "論文パイプラインが回復しました", body: "長時間の実行が終了しました" };
+  } else if (previous?.pending_notification) {
+    notification = previous.pending_notification;
   }
   return {
-    status: { ...base, result, reason, service, message, next_action: nextAction, incident_id: incidentId, since },
+    status: {
+      ...base,
+      result,
+      reason,
+      service,
+      message,
+      next_action: nextAction,
+      incident_id: incidentId,
+      since,
+      notified_incident_id: result === "ok" || clearLongRun ? null : previous?.notified_incident_id ?? null,
+      notified_at: previous?.notified_at ?? null,
+      notify_error: clearLongRun ? null : previous?.notify_error ?? null,
+      pending_notification: null,
+    },
     notification,
+  };
+}
+
+export function applyNotificationResult(
+  status: ScheduledStatus,
+  delivery: NotifyResult,
+  at: string,
+  notification?: StatusNotification,
+): ScheduledStatus {
+  if (delivery.status === "sent") {
+    return {
+      ...status,
+      notified_incident_id: status.incident_id,
+      notified_at: at,
+      notify_error: null,
+      pending_notification: null,
+    };
+  }
+  if (delivery.status === "disabled") {
+    return {
+      ...status,
+      notify_error: null,
+      pending_notification: null,
+    };
+  }
+  return {
+    ...status,
+    notify_error: delivery.error,
+    pending_notification: notification ?? status.pending_notification,
   };
 }
 
@@ -150,24 +227,73 @@ export function finishRun(run: RunFinish, logPath: string, threshold: number, pr
   }, classifyRun(run, streak, threshold), previous);
 }
 
-export function checkStaleness(now: string, maxAgeMs: number, logPath: string, previous?: ScheduledStatus) {
+function emptyBase(now: string, logPath: string): StatusBase {
+  return {
+    schema_version: 1,
+    generated_at: now,
+    last_run_started_at: null,
+    last_run_finished_at: null,
+    completed: 0,
+    failed: 0,
+    gave_up: 0,
+    inbox_count: 0,
+    consecutive_no_progress: 0,
+    log_path: logPath,
+  };
+}
+
+function baseFromPrevious(now: string, logPath: string, previous: ScheduledStatus): StatusBase {
+  return {
+    schema_version: 1,
+    generated_at: now,
+    log_path: logPath,
+    last_run_started_at: previous.last_run_started_at,
+    last_run_finished_at: previous.last_run_finished_at,
+    completed: previous.completed,
+    failed: previous.failed,
+    gave_up: previous.gave_up,
+    inbox_count: previous.inbox_count,
+    consecutive_no_progress: previous.consecutive_no_progress,
+  };
+}
+
+function retryPending(now: string, logPath: string, previous?: ScheduledStatus) {
+  if (!previous?.pending_notification) return;
+  return {
+    status: { ...previous, generated_at: now, log_path: logPath },
+    notification: previous.pending_notification,
+  };
+}
+
+export function checkStaleness(
+  now: string,
+  maxAgeMs: number,
+  logPath: string,
+  previous?: ScheduledStatus,
+  activeLock?: ActiveRunLock,
+  maxRunMs = 10_800_000,
+) {
+  if (activeLock) {
+    const runDue = Date.parse(activeLock.startedAt) + maxRunMs;
+    if (Date.parse(now) > runDue && previous?.reason !== "run_too_long") {
+      const base = previous ? baseFromPrevious(now, logPath, previous) : emptyBase(now, logPath);
+      return applyOutcome(base, stopped("run_too_long"), previous, new Date(runDue).toISOString());
+    }
+    return retryPending(now, logPath, previous);
+  }
   if (!previous) {
-    return applyOutcome({
-      schema_version: 1, generated_at: now, last_run_started_at: null, last_run_finished_at: null,
-      completed: 0, failed: 0, gave_up: 0, inbox_count: 0, consecutive_no_progress: 0, log_path: logPath,
-    }, { result: "skipped", reason: "awaiting_first_run" });
+    return applyOutcome(emptyBase(now, logPath), { result: "skipped", reason: "awaiting_first_run" });
   }
   const due = Date.parse(previous.last_run_finished_at ?? previous.generated_at) + maxAgeMs;
-  if (Date.parse(now) <= due || previous.reason === "not_running") return;
-  return applyOutcome(
-    {
-      schema_version: 1, generated_at: now, log_path: logPath,
-      last_run_started_at: previous.last_run_started_at, last_run_finished_at: previous.last_run_finished_at,
-      completed: previous.completed, failed: previous.failed, gave_up: previous.gave_up,
-      inbox_count: previous.inbox_count, consecutive_no_progress: previous.consecutive_no_progress,
-    },
-    stopped("not_running"), previous, new Date(due).toISOString(),
-  );
+  if (Date.parse(now) > due && previous.reason !== "not_running") {
+    return applyOutcome(
+      baseFromPrevious(now, logPath, previous),
+      stopped("not_running"),
+      previous,
+      new Date(due).toISOString(),
+    );
+  }
+  return retryPending(now, logPath, previous);
 }
 
 export function publicLogPath(file: string, home: string): string {

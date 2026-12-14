@@ -37,6 +37,8 @@
         <!--
         <key>PAPER_PIPELINE_STATUS_PATH</key>
         <string>/PATH/TO/status.json</string>
+        <key>PAPER_PIPELINE_MAX_RUN_SECONDS</key>
+        <string>10800</string>
         <key>SCHEDULED_LOCK_DIR</key>
         <string>/PATH/TO/paper-pipeline.lock</string>
         <key>SCHEDULED_LOG_FILE</key>
