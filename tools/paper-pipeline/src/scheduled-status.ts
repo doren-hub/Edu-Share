@@ -73,7 +73,15 @@ export interface RunFinish {
   report?: RunReport;
 }
 
-export type StatusNotification = { title: string; body: string };
+export type NotificationKind = "stop" | "recovery";
+
+export type StatusNotification = {
+  title: string;
+  body: string;
+  kind?: NotificationKind;
+};
+
+export const DEFAULT_REPEAT_NOTIFY_MS = 21_600_000;
 
 export type NotifyResult =
   | { status: "sent" }
@@ -141,11 +149,41 @@ function classifyRun(run: RunFinish, streak: number, threshold: number): Outcome
   return { result: "idle", reason: "inbox_empty" };
 }
 
+function shouldRepeatNotify(
+  now: string,
+  previous: ScheduledStatus | undefined,
+  repeatNotifyMs: number,
+): boolean {
+  if (!previous || previous.result !== "stopped" || !previous.incident_id || previous.pending_notification) {
+    return false;
+  }
+  const lastNotifiedAt = previous.notified_at ?? previous.since;
+  if (!lastNotifiedAt) return false;
+  const elapsed = Date.parse(now) - Date.parse(lastNotifiedAt);
+  return Number.isFinite(elapsed) && elapsed >= repeatNotifyMs;
+}
+
+function buildRepeatNotification(
+  message: string,
+  nextAction: string | null,
+  since: string | null,
+): StatusNotification {
+  const lines: string[] = [];
+  if (nextAction) lines.push(nextAction);
+  if (since) lines.push(`停止開始: ${since}`);
+  return {
+    title: `【再通知】${message}`,
+    body: lines.join("\n"),
+    kind: "stop",
+  };
+}
+
 function applyOutcome(
   base: StatusBase,
   outcome: Outcome,
   previous?: ScheduledStatus,
   incidentStart = base.generated_at,
+  repeatNotifyMs = DEFAULT_REPEAT_NOTIFY_MS,
 ): { status: ScheduledStatus; notification?: StatusNotification } {
   const { result, reason, service = null } = outcome;
   let [message, nextAction]: [string, string | null] = [...details[reason]];
@@ -173,13 +211,15 @@ function applyOutcome(
   if (result === "stopped" && (!incidentId || !sameStop)) {
     incidentId = randomUUID();
     since = incidentStart;
-    notification = { title: message, body: nextAction ?? "" };
+    notification = { title: message, body: nextAction ?? "", kind: "stop" };
   } else if (result === "ok" && previous?.incident_id) {
-    notification = { title: "論文パイプラインが回復しました", body: "論文の処理が完了しました" };
+    notification = { title: "論文パイプラインが回復しました", body: "論文の処理が完了しました", kind: "recovery" };
   } else if (clearLongRun && previous?.incident_id) {
-    notification = { title: "論文パイプラインが回復しました", body: "長時間の実行が終了しました" };
+    notification = { title: "論文パイプラインが回復しました", body: "長時間の実行が終了しました", kind: "recovery" };
   } else if (previous?.pending_notification) {
     notification = previous.pending_notification;
+  } else if (result === "stopped" && incidentId && sameStop && shouldRepeatNotify(base.generated_at, previous, repeatNotifyMs)) {
+    notification = buildRepeatNotification(message, nextAction, since);
   }
   return {
     status: {
@@ -229,7 +269,13 @@ export function applyNotificationResult(
   };
 }
 
-export function finishRun(run: RunFinish, logPath: string, threshold: number, previous?: ScheduledStatus) {
+export function finishRun(
+  run: RunFinish,
+  logPath: string,
+  threshold: number,
+  previous?: ScheduledStatus,
+  repeatNotifyMs = DEFAULT_REPEAT_NOTIFY_MS,
+) {
   const { phase, code, report } = run;
   const observed = phase === "pipeline" && report && !report.crashed &&
     (code === 0 || code === EXIT_WAITING_TIMEOUT || (code === 1 && report.failed + report.gave_up > 0));
@@ -247,7 +293,7 @@ export function finishRun(run: RunFinish, logPath: string, threshold: number, pr
     inbox_count: report?.inbox_count ?? run.inboxCount,
     consecutive_no_progress: streak,
     log_path: logPath,
-  }, classifyRun(run, streak, threshold), previous);
+  }, classifyRun(run, streak, threshold), previous, run.finishedAt, repeatNotifyMs);
 }
 
 function emptyBase(now: string, logPath: string): StatusBase {
@@ -280,12 +326,24 @@ function baseFromPrevious(now: string, logPath: string, previous: ScheduledStatu
   };
 }
 
-function retryPending(now: string, logPath: string, previous?: ScheduledStatus) {
-  if (!previous?.pending_notification) return;
-  return {
-    status: { ...previous, generated_at: now, log_path: logPath },
-    notification: previous.pending_notification,
-  };
+function retryOrRepeat(
+  now: string,
+  logPath: string,
+  previous: ScheduledStatus | undefined,
+  repeatNotifyMs: number,
+) {
+  if (previous?.pending_notification) {
+    return {
+      status: { ...previous, generated_at: now, log_path: logPath },
+      notification: previous.pending_notification,
+    };
+  }
+  if (previous && shouldRepeatNotify(now, previous, repeatNotifyMs)) {
+    return {
+      status: { ...previous, generated_at: now, log_path: logPath },
+      notification: buildRepeatNotification(previous.message, previous.next_action, previous.since),
+    };
+  }
 }
 
 export function checkStaleness(
@@ -295,14 +353,15 @@ export function checkStaleness(
   previous?: ScheduledStatus,
   activeLock?: ActiveRunLock,
   maxRunMs = 10_800_000,
+  repeatNotifyMs = DEFAULT_REPEAT_NOTIFY_MS,
 ) {
   if (activeLock) {
     const runDue = Date.parse(activeLock.startedAt) + maxRunMs;
     if (Date.parse(now) > runDue && previous?.reason !== "run_too_long") {
       const base = previous ? baseFromPrevious(now, logPath, previous) : emptyBase(now, logPath);
-      return applyOutcome(base, stopped("run_too_long"), previous, new Date(runDue).toISOString());
+      return applyOutcome(base, stopped("run_too_long"), previous, new Date(runDue).toISOString(), repeatNotifyMs);
     }
-    return retryPending(now, logPath, previous);
+    return retryOrRepeat(now, logPath, previous, repeatNotifyMs);
   }
   if (!previous) {
     return applyOutcome(emptyBase(now, logPath), { result: "skipped", reason: "awaiting_first_run" });
@@ -314,9 +373,10 @@ export function checkStaleness(
       stopped("not_running"),
       previous,
       new Date(due).toISOString(),
+      repeatNotifyMs,
     );
   }
-  return retryPending(now, logPath, previous);
+  return retryOrRepeat(now, logPath, previous, repeatNotifyMs);
 }
 
 export function publicLogPath(file: string, home: string): string {

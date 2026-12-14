@@ -5,6 +5,10 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import {
+  createNtfyChannel,
+  type NotificationChannel,
+} from "./notify.ts";
+import {
   checkStaleness,
   finishRun,
   publicLogPath,
@@ -38,7 +42,7 @@ test("定期実行の終了コードと構造化されたサービス名を分�
     assert.equal(status.result, "stopped");
     assert.equal(status.reason, "login_required");
     assert.equal(status.service, service);
-    assert.deepEqual(notification, { title: status.message, body: status.next_action });
+    assert.deepEqual(notification, { title: status.message, body: status.next_action, kind: "stop" });
   }
 
   for (const [phase, code, reason, result] of [
@@ -152,6 +156,7 @@ test("inbox がすべて打ち切り済みのときは stopped (all_given_up) �
   assert.deepEqual(first.notification, {
     title: first.status.message,
     body: first.status.next_action ?? "",
+    kind: "stop",
   });
 
   const second = finishRun(run({ inboxCount: 0, report }), logPath, 3, first.status);
@@ -196,7 +201,7 @@ test("login_required の通知はサービス名ありで専用 Chrome を案内
   assert.match(withoutService.notification?.body ?? "", /ログインまたは追加確認/);
 });
 
-test("osascript 失敗時は次の回で同じ停止を送り直し、成功後は二重に送らない", (t) => {
+test("osascript 失敗時は次の回で同じ停止を送り直し、成功後は二重に送らない", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "pipeline-status-retry-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const statusPath = join(dir, "status.json");
@@ -211,7 +216,7 @@ test("osascript 失敗時は次の回で同じ停止を送り直し、成功後�
   };
   const env = { PAPER_PIPELINE_STATUS_PATH: statusPath };
 
-  runStatusCli(["finish", logPath, "pipeline", "15", startedAt, "5", reportPath], {
+  await runStatusCli(["finish", logPath, "pipeline", "15", startedAt, "5", reportPath], {
     now: "2026-12-01T01:01:00.000Z",
     env,
     notifyFn,
@@ -227,7 +232,7 @@ test("osascript 失敗時は次の回で同じ停止を送り直し、成功後�
 
   // 次の回も同じ停止だが、今度は送信成功 -> 再送される
   shouldFail = false;
-  runStatusCli(["finish", logPath, "pipeline", "15", "2026-12-01T02:00:00Z", "5", reportPath], {
+  await runStatusCli(["finish", logPath, "pipeline", "15", "2026-12-01T02:00:00Z", "5", reportPath], {
     now: "2026-12-01T02:01:00.000Z",
     env,
     notifyFn,
@@ -241,7 +246,7 @@ test("osascript 失敗時は次の回で同じ停止を送り直し、成功後�
   assert.equal(afterSent.pending_notification, null);
 
   // さらに同じ停止が続いても二重に送らない
-  runStatusCli(["finish", logPath, "pipeline", "15", "2026-12-01T03:00:00Z", "5", reportPath], {
+  await runStatusCli(["finish", logPath, "pipeline", "15", "2026-12-01T03:00:00Z", "5", reportPath], {
     now: "2026-12-01T03:01:00.000Z",
     env,
     notifyFn,
@@ -249,7 +254,7 @@ test("osascript 失敗時は次の回で同じ停止を送り直し、成功後�
   assert.equal(calls, 2);
 });
 
-test("回復の通知も失敗したら次の回（idle や watchdog を含む）で送り直し、成功後は二重に送らない", (t) => {
+test("回復の通知も失敗したら次の回（idle や watchdog を含む）で送り直し、成功後は二重に送らない", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "pipeline-status-recovery-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const statusPath = join(dir, "status.json");
@@ -270,7 +275,7 @@ test("回復の通知も失敗したら次の回（idle や watchdog を含む�
   const env = { PAPER_PIPELINE_STATUS_PATH: statusPath };
 
   // 1. 停止通知は成功
-  runStatusCli(["finish", logPath, "pipeline", "15", startedAt, "5", stopReport], {
+  await runStatusCli(["finish", logPath, "pipeline", "15", startedAt, "5", stopReport], {
     now: "2026-12-01T01:01:00.000Z",
     env,
     notifyFn,
@@ -279,7 +284,7 @@ test("回復の通知も失敗したら次の回（idle や watchdog を含む�
 
   // 2. 回復したが通知が失敗
   shouldFail = true;
-  runStatusCli(["finish", logPath, "pipeline", "0", "2026-12-01T02:00:00Z", "1", okReport], {
+  await runStatusCli(["finish", logPath, "pipeline", "0", "2026-12-01T02:00:00Z", "1", okReport], {
     now: "2026-12-01T02:01:00.000Z",
     env,
     notifyFn,
@@ -292,7 +297,7 @@ test("回復の通知も失敗したら次の回（idle や watchdog を含む�
 
   // 3. 次回が idle (inbox_empty) でも回復通知を送り直す
   shouldFail = false;
-  runStatusCli(["finish", logPath, "pipeline", "0", "2026-12-01T03:00:00Z", "0", emptyReport], {
+  await runStatusCli(["finish", logPath, "pipeline", "0", "2026-12-01T03:00:00Z", "0", emptyReport], {
     now: "2026-12-01T03:01:00.000Z",
     env,
     notifyFn,
@@ -305,7 +310,7 @@ test("回復の通知も失敗したら次の回（idle や watchdog を含む�
   assert.equal(afterRetry.notified_at, "2026-12-01T03:01:00.000Z");
 
   // 4. それ以降は二重に送らない
-  runStatusCli(["finish", logPath, "pipeline", "0", "2026-12-01T04:00:00Z", "0", emptyReport], {
+  await runStatusCli(["finish", logPath, "pipeline", "0", "2026-12-01T04:00:00Z", "0", emptyReport], {
     now: "2026-12-01T04:01:00.000Z",
     env,
     notifyFn,
@@ -313,18 +318,18 @@ test("回復の通知も失敗したら次の回（idle や watchdog を含む�
   assert.equal(sentTitles.length, 2);
 });
 
-test("PAPER_PIPELINE_NOTIFICATIONS=off や非 macOS のときは失敗として扱わず送り直さない", (t) => {
+test("PAPER_PIPELINE_NOTIFICATIONS=off や非 macOS のときは失敗として扱わず送り直さない", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "pipeline-status-disabled-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const statusPath = join(dir, "status.json");
   const reportPath = join(dir, "report.json");
   writeFileSync(reportPath, JSON.stringify({ ...pending, stop: { reason: "login_required", service: "EduShare" } }));
 
-  assert.deepEqual(notify({ title: "t", body: "b" }, { platform: "darwin", notificationsEnv: "off" }), { status: "disabled" });
-  assert.deepEqual(notify({ title: "t", body: "b" }, { platform: "linux", notificationsEnv: "on" }), { status: "disabled" });
+  assert.deepEqual(await notify({ title: "t", body: "b" }, { platform: "darwin", notificationsEnv: "off" }), { status: "disabled" });
+  assert.deepEqual(await notify({ title: "t", body: "b" }, { platform: "linux", notificationsEnv: "on", readKeychainSecret: () => undefined }), { status: "disabled" });
 
   let osascriptCalls = 0;
-  runStatusCli(["finish", logPath, "pipeline", "15", startedAt, "5", reportPath], {
+  await runStatusCli(["finish", logPath, "pipeline", "15", startedAt, "5", reportPath], {
     now: "2026-12-01T01:01:00.000Z",
     env: { PAPER_PIPELINE_STATUS_PATH: statusPath, PAPER_PIPELINE_NOTIFICATIONS: "off" },
     notifyFn: (n) => notify(n, {
@@ -343,12 +348,13 @@ test("PAPER_PIPELINE_NOTIFICATIONS=off や非 macOS のときは失敗として�
   assert.equal(saved.notified_at, null);
 
   // 通知を有効にして次の回を実行しても、同じ停止を再送しない
-  runStatusCli(["finish", logPath, "pipeline", "15", "2026-12-01T02:00:00Z", "5", reportPath], {
+  await runStatusCli(["finish", logPath, "pipeline", "15", "2026-12-01T02:00:00Z", "5", reportPath], {
     now: "2026-12-01T02:01:00.000Z",
     env: { PAPER_PIPELINE_STATUS_PATH: statusPath },
     notifyFn: (n) => notify(n, {
       platform: "darwin",
       notificationsEnv: "on",
+      readKeychainSecret: () => undefined,
       runOsascript: () => {
         osascriptCalls += 1;
         return { status: 0 };
@@ -358,7 +364,7 @@ test("PAPER_PIPELINE_NOTIFICATIONS=off や非 macOS のときは失敗として�
   assert.equal(osascriptCalls, 0);
 });
 
-test("ロック保持中も --watchdog が動き、上限時間を超えた実行を run_too_long として記録・通知・再送する", (t) => {
+test("ロック保持中も --watchdog が動き、上限時間を超えた実行を run_too_long として記録・通知・再送する", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "pipeline-status-longrun-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const statusPath = join(dir, "status.json");
@@ -382,7 +388,7 @@ test("ロック保持中も --watchdog が動き、上限時間を超えた実�
     calls += 1;
     return shouldFail ? ({ status: "failed", error: "osascript error" } as const) : ({ status: "sent" } as const);
   };
-  runStatusCli(["watchdog", logFile, lockDir], {
+  await runStatusCli(["watchdog", logFile, lockDir], {
     now: "2026-12-01T03:30:00.000Z",
     env,
     notifyFn,
@@ -392,7 +398,7 @@ test("ロック保持中も --watchdog が動き、上限時間を超えた実�
 
   // 2. 3 時間 1 分経過 -> run_too_long として記録・通知（初回失敗 -> 2 回目で再送 -> 3 回目は重複しない）
   shouldFail = true;
-  runStatusCli(["watchdog", logFile, lockDir], {
+  await runStatusCli(["watchdog", logFile, lockDir], {
     now: "2026-12-01T04:01:00.000Z",
     env,
     notifyFn,
@@ -405,7 +411,7 @@ test("ロック保持中も --watchdog が動き、上限時間を超えた実�
   assert.match(afterFail.notify_error ?? "", /osascript error/);
 
   shouldFail = false;
-  runStatusCli(["watchdog", logFile, lockDir], {
+  await runStatusCli(["watchdog", logFile, lockDir], {
     now: "2026-12-01T04:16:00.000Z",
     env,
     notifyFn,
@@ -417,7 +423,7 @@ test("ロック保持中も --watchdog が動き、上限時間を超えた実�
   assert.equal(longStatus.notify_error, null);
 
   // 3 回目の監視では二重に送らない
-  runStatusCli(["watchdog", logFile, lockDir], {
+  await runStatusCli(["watchdog", logFile, lockDir], {
     now: "2026-12-01T04:31:00.000Z",
     env,
     notifyFn,
@@ -473,7 +479,7 @@ test("ロック保持中も --watchdog が動き、上限時間を超えた実�
   assert.match(afterSkipped.notification?.body ?? "", /長時間の実行が終了/);
 });
 
-test("not_running のあとでも送れていない通知を送り直し、watchdog は本体の finish を上書きしない", (t) => {
+test("not_running のあとでも送れていない通知を送り直し、watchdog は本体の finish を上書きしない", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "pipeline-status-notrunning-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const statusPath = join(dir, "status.json");
@@ -489,7 +495,7 @@ test("not_running のあとでも送れていない通知を送り直し、watch
   };
 
   // 1. not_running 検知時の通知が失敗
-  runStatusCli(["watchdog", logPath], { now: "2026-12-01T04:00:00.000Z", env, notifyFn });
+  await runStatusCli(["watchdog", logPath], { now: "2026-12-01T04:00:00.000Z", env, notifyFn });
   const firstNotRunning = readStatus(statusPath)!;
   assert.equal(firstNotRunning.reason, "not_running");
   assert.equal(attempts, 1);
@@ -497,7 +503,7 @@ test("not_running のあとでも送れていない通知を送り直し、watch
 
   // 2. 次回の watchdog でも reason === "not_running" のまま通知を送り直す
   shouldFail = false;
-  runStatusCli(["watchdog", logPath], { now: "2026-12-01T04:15:00.000Z", env, notifyFn });
+  await runStatusCli(["watchdog", logPath], { now: "2026-12-01T04:15:00.000Z", env, notifyFn });
   const retried = readStatus(statusPath)!;
   assert.equal(retried.reason, "not_running");
   assert.equal(attempts, 2);
@@ -507,7 +513,7 @@ test("not_running のあとでも送れていない通知を送り直し、watch
 
   // 3. watchdog が通知中に本体が status.json を更新した場合、watchdog は上書きしない
   writeStatusAtomically(statusPath, prev);
-  runStatusCli(["watchdog", logPath], {
+  await runStatusCli(["watchdog", logPath], {
     now: "2026-12-01T05:00:00.000Z",
     env,
     notifyFn: () => {
@@ -592,4 +598,210 @@ test("classifyFailureKind と writeRunReport は URL や認証情報を除去す
   assert.doesNotMatch(raw, /https?:\/\//);
   assert.doesNotMatch(raw, /abc123/);
   assert.doesNotMatch(raw, /user@example\.com/);
+});
+
+test("ntfy で停止と回復を送り、Priority と差し替え可能な送信先・Keychain 読み込みに対応する", async () => {
+  const requests: Array<{ url: string; headers: Record<string, string>; body: string }> = [];
+  const fetchFn: typeof fetch = async (input, init) => {
+    requests.push({
+      url: String(input),
+      headers: (init?.headers ?? {}) as Record<string, string>,
+      body: String(init?.body ?? ""),
+    });
+    return new Response("ok", { status: 200 });
+  };
+
+  // 1. 環境変数から URL とトークンを読んで停止（high）と回復（default）を送る
+  const env = {
+    PAPER_PIPELINE_NTFY_URL: "https://ntfy.example.test/secret-topic-xyz",
+    PAPER_PIPELINE_NTFY_TOKEN: "tk_secret_token_123",
+  };
+  const stopResult = await notify(
+    { title: "SciSpace のログインまたは追加確認が必要です", body: "専用 Chrome でログイン", kind: "stop" },
+    { platform: "linux", env, fetchFn },
+  );
+  assert.deepEqual(stopResult, { status: "sent" });
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, "https://ntfy.example.test/secret-topic-xyz");
+  assert.equal(requests[0].headers.Priority, "high");
+  assert.equal(requests[0].headers.Authorization, "Bearer tk_secret_token_123");
+  assert.match(requests[0].headers.Title, /^=\?UTF-8\?B\?/);
+  assert.equal(requests[0].body, "専用 Chrome でログイン");
+
+  const recoveryResult = await notify(
+    { title: "論文パイプラインが回復しました", body: "論文の処理が完了しました", kind: "recovery" },
+    { platform: "linux", env, fetchFn },
+  );
+  assert.deepEqual(recoveryResult, { status: "sent" });
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].headers.Priority, "default");
+
+  // 2. キーチェーンからのフォールバック読み込みと、カスタム pushChannels 差し替え
+  const keychainResult = await notify(
+    { title: "stop", body: "body", kind: "stop" },
+    {
+      platform: "darwin",
+      env: {},
+      readKeychainSecret: (service) =>
+        service === "paper-pipeline-ntfy-url" ? "https://ntfy.example.test/keychain-topic" : undefined,
+      runOsascript: () => ({ status: 0 }),
+      fetchFn,
+    },
+  );
+  assert.deepEqual(keychainResult, { status: "sent" });
+  assert.equal(requests[2].url, "https://ntfy.example.test/keychain-topic");
+
+  const customCalls: string[] = [];
+  const customChannel: NotificationChannel = {
+    name: "custom",
+    async send(n) {
+      customCalls.push(n.title);
+      return { status: "sent" };
+    },
+  };
+  const customResult = await notify(
+    { title: "custom-title", body: "b", kind: "stop" },
+    { platform: "linux", pushChannels: [customChannel] },
+  );
+  assert.deepEqual(customResult, { status: "sent" });
+  assert.deepEqual(customCalls, ["custom-title"]);
+});
+
+test("ntfy が 2xx 以外またはタイムアウトのときは osascript が成功しても送れなかったとして記録・再送し、秘密情報を漏らさない", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pipeline-status-ntfy-fail-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const statusPath = join(dir, "status.json");
+  const reportPath = join(dir, "report.json");
+  writeFileSync(reportPath, JSON.stringify({ ...pending, stop: { reason: "login_required", service: "EduShare" } }));
+
+  const secretUrl = "https://ntfy.example.test/super-secret-topic-999";
+  const secretToken = "tk_super_secret_token_999";
+  const warnLogs: string[] = [];
+  const origWarn = console.warn;
+  console.warn = (...args: unknown[]) => {
+    warnLogs.push(args.map((a) => String(a)).join(" "));
+  };
+  t.after(() => {
+    console.warn = origWarn;
+  });
+
+  // 1. 500 応答のときは failed になり、status.json に pending_notification が残る
+  const channel500 = createNtfyChannel(
+    { url: secretUrl, token: secretToken, timeoutMs: 1000 },
+    { fetchFn: async () => new Response("server error", { status: 500 }) },
+  );
+  await runStatusCli(["finish", logPath, "pipeline", "15", startedAt, "5", reportPath], {
+    now: "2026-12-01T01:01:00.000Z",
+    env: { PAPER_PIPELINE_STATUS_PATH: statusPath },
+    notifyFn: (n) => notify(n, {
+      platform: "darwin",
+      pushChannels: [channel500],
+      runOsascript: () => ({ status: 0 }),
+    }),
+  });
+  const after500 = readStatus(statusPath)!;
+  assert.equal(after500.notified_incident_id, null);
+  assert.match(after500.notify_error ?? "", /ntfy HTTP 500/);
+  assert.ok(after500.pending_notification);
+
+  // 2. タイムアウト（秘密 URL/トークンを含む例外）でも failed になり、ログにも status.json にも秘密が出ない
+  const channelTimeout = createNtfyChannel(
+    { url: secretUrl, token: secretToken, timeoutMs: 20 },
+    {
+      fetchFn: async () => {
+        throw new Error(`request to ${secretUrl} with Bearer ${secretToken} failed: TimeoutError`);
+      },
+    },
+  );
+  await runStatusCli(["finish", logPath, "pipeline", "15", "2026-12-01T02:00:00Z", "5", reportPath], {
+    now: "2026-12-01T02:01:00.000Z",
+    env: { PAPER_PIPELINE_STATUS_PATH: statusPath },
+    notifyFn: (n) => notify(n, {
+      platform: "darwin",
+      pushChannels: [channelTimeout],
+      runOsascript: () => ({ status: 0 }),
+    }),
+  });
+  const afterTimeout = readStatus(statusPath)!;
+  assert.equal(afterTimeout.notified_incident_id, null);
+  assert.ok(afterTimeout.notify_error);
+  assert.ok(afterTimeout.pending_notification);
+
+  const rawStatus = readFileSync(statusPath, "utf8");
+  const joinedLogs = warnLogs.join("\n");
+  for (const text of [rawStatus, joinedLogs]) {
+    assert.doesNotMatch(text, /super-secret-topic-999/);
+    assert.doesNotMatch(text, /tk_super_secret_token_999/);
+    assert.doesNotMatch(text, /https:\/\/ntfy\.example\.test/);
+  }
+});
+
+test("停止が続くとき決めた間隔で再通知し、間隔の前には送らず、再通知文面に since と専用 Chrome 案内を含める", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pipeline-status-repeat-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const statusPath = join(dir, "status.json");
+  const reportPath = join(dir, "report.json");
+  writeFileSync(reportPath, JSON.stringify({ ...pending, stop: { reason: "login_required", service: "SciSpace" } }));
+
+  const sent: Array<{ title: string; body: string; kind?: string }> = [];
+  const notifyFn = (n: { title: string; body: string; kind?: string }) => {
+    sent.push(n);
+    return { status: "sent" } as const;
+  };
+  const env = {
+    PAPER_PIPELINE_STATUS_PATH: statusPath,
+    PAPER_PIPELINE_REPEAT_NOTIFY_SECONDS: "21600",
+  };
+
+  // 1. 初回停止 (01:01)
+  await runStatusCli(["finish", logPath, "pipeline", "15", startedAt, "5", reportPath], {
+    now: "2026-12-01T01:01:00.000Z",
+    env,
+    notifyFn,
+  });
+  assert.equal(sent.length, 1);
+
+  // 2. 5 時間 59 分後 (07:00) -> 間隔前なので再通知しない
+  await runStatusCli(["finish", logPath, "pipeline", "15", "2026-12-01T06:59:00Z", "5", reportPath], {
+    now: "2026-12-01T07:00:00.000Z",
+    env,
+    notifyFn,
+  });
+  assert.equal(sent.length, 1);
+
+  // 3. 6 時間後 (07:01) -> 再通知を送る
+  await runStatusCli(["finish", logPath, "pipeline", "15", "2026-12-01T07:00:00Z", "5", reportPath], {
+    now: "2026-12-01T07:01:00.000Z",
+    env,
+    notifyFn,
+  });
+  assert.equal(sent.length, 2);
+  assert.match(sent[1].title, /再通知/);
+  assert.match(sent[1].title, /SciSpace/);
+  assert.match(sent[1].body, /2026-12-01T01:01:00\.000Z/);
+  assert.match(sent[1].body, /pipeline 専用の Chrome/);
+  assert.equal(sent[1].kind, "stop");
+
+  // 4. 直後 (08:01) は再び間隔前なので送らない
+  await runStatusCli(["finish", logPath, "pipeline", "15", "2026-12-01T08:00:00Z", "5", reportPath], {
+    now: "2026-12-01T08:01:00.000Z",
+    env,
+    notifyFn,
+  });
+  assert.equal(sent.length, 2);
+
+  // 5. watchdog でも停止が続けば設定間隔後に再通知する
+  const prev = readStatus(statusPath)!;
+  const stale = checkStaleness(
+    "2026-12-01T13:01:00.000Z",
+    7_200_000,
+    logPath,
+    prev,
+    undefined,
+    10_800_000,
+    21_600_000,
+  );
+  assert.ok(stale?.notification);
+  assert.match(stale.notification.title, /not_running|更新されていません/);
+  assert.equal(stale.notification.kind, "stop");
 });
