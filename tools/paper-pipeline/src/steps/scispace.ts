@@ -61,7 +61,7 @@ import {
   SCISPACE_HEADLESS_FOLDER_TIMEOUT_MS,
   SCISPACE_WAIT_STATE_LABELS,
 } from "../scispace-files-view.ts";
-import { readSciSpaceHomeLogin, saveSciSpaceAccessEvidence, watchSciSpaceApis } from "../scispace-access.ts";
+import { readSciSpaceHomeLogin, readSciSpacePageLogin, saveSciSpaceAccessEvidence, watchSciSpaceApis } from "../scispace-access.ts";
 import { firstLine, log, warn } from "../log.ts";
 import { isAuthorGroundedInPdfFirstPage, splitAuthors } from "../edushare-form.ts";
 import { ServiceUnavailableError } from "../run-report.ts";
@@ -316,7 +316,7 @@ export async function waitUntilSpecifiedFolderReady(
         waitUntil: "domcontentloaded",
         timeout: Math.min(8_000, Math.max(1, deadline - Date.now())),
       });
-      await homePage.getByText(/^(?:Login|Sign up for free|My Library)$/i).filter({ visible: true }).first()
+      await homePage.getByText(/^(?:Login|Sign up|Sign up for free|My Library)$/i).filter({ visible: true }).first()
         .waitFor({ timeout: Math.min(3_000, Math.max(1, deadline - Date.now())) }).catch(() => undefined);
       home = await readSciSpaceHomeLogin(homePage, homeUrl);
       if (headed && home === "signed_out") await homePage.bringToFront().catch(() => undefined);
@@ -344,30 +344,32 @@ export async function waitUntilSpecifiedFolderReady(
       body = await pageText(page);
       const botChallenge = await looksLikeBotChallenge(page);
       const loginPage = await needsSciSpaceLogin(page);
+      const folderLogin = !loginPage && !botChallenge ? await readSciSpacePageLogin(page) : undefined;
       const signals = {
         body,
         loginPage,
         botChallenge,
         folderStatus: isOnSpecifiedFolder(page, folderUrl) ? statuses.folder : undefined,
+        loginState: folderLogin ?? home,
       };
       access = classifySciSpaceAccess(signals);
       if (
-        !probedHome && !loginPage && access?.state !== "bot_challenge" &&
+        !probedHome && !loginPage && access?.state !== "bot_challenge" && !folderLogin &&
         (access?.state === "auth_required" || deadline - Date.now() <= 12_000)
       ) {
         await openHome();
       }
-      if (homePage && !homePage.isClosed()) {
+      if (!folderLogin && homePage && !homePage.isClosed()) {
         home = await readSciSpaceHomeLogin(homePage, homeUrl) ?? home;
       }
-      access = classifySciSpaceAccess({ ...signals, home });
+      access = classifySciSpaceAccess({ ...signals, loginState: folderLogin ?? home });
       if (access) {
         const message = describe();
         if (lastAccess !== message) {
           log(`SciSpace: ${message}`);
           lastAccess = message;
           if (headed && access.state === "auth_required") {
-            log("SciSpace: Chrome でログインしてください。指定フォルダの Files 表が出るまで待ちます");
+            log("SciSpace: pipeline 専用の Chrome（tools/paper-pipeline/.chrome-profile）の SciSpace タブでログインしてください。ふだんの Chrome でのログインは効きません");
           }
         }
         if (!headed || Date.now() >= deadline) break;

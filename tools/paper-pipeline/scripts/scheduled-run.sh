@@ -261,7 +261,7 @@ else
   PAPER_PIPELINE_RUN_REPORT_PATH="$REPORT_PATH" PAPER_PIPELINE_MANUAL_LOGIN=1 npm start -- --headless --exit-on-quota >> "$LOG_FILE" 2>&1 || PIPELINE_EXIT=$?
   STATUS_CODE="$PIPELINE_EXIT"
   if [ "$PIPELINE_EXIT" -eq 15 ]; then
-    log "注意: ログインまたは追加確認が完了しませんでした (終了コード: 15)。次回の定期実行で再試行します"
+    log "注意: ログインまたは追加確認が完了しませんでした (終了コード: 15)。pipeline 専用の Chrome（.chrome-profile）でログインまたは追加確認をしてください（ふだんの Chrome では効きません）。次回の定期実行で再試行します"
     exit 15
   elif [ "$PIPELINE_EXIT" -eq 16 ]; then
     log "生成待ちタイムアウトのため一時終了しました (終了コード: 16)。次回の定期実行で続きから再開します"

@@ -14,7 +14,8 @@ import {
   SCISPACE_HEADLESS_FOLDER_TIMEOUT_MS,
   SCISPACE_HEADED_FOLDER_TIMEOUT_MS,
 } from "./scispace-files-view.ts";
-import { sciSpaceApiKind } from "./scispace-access.ts";
+import { readSciSpacePageLogin, sciSpaceApiKind } from "./scispace-access.ts";
+import type { Page } from "playwright";
 
 test("SciSpace のログイン切れをフォルダの文言・API・ホームから判定する", () => {
   for (const body of ["This folder no longer exists.", "You do not have access to this folder."]) {
@@ -200,5 +201,61 @@ test("formatSciSpaceWaitLog: 待機ログに残り時間・状態・URL・タイ
 test("タイムアウト定数: ヘッドレスは 60s、画面付きは 15 分", () => {
   assert.equal(SCISPACE_HEADLESS_FOLDER_TIMEOUT_MS, 60_000);
   assert.equal(SCISPACE_HEADED_FOLDER_TIMEOUT_MS, 15 * 60_000);
+});
+
+function createMockLoginPage({
+  myLibrary = false,
+  buttons = [],
+  links = [],
+}: {
+  myLibrary?: boolean;
+  buttons?: string[];
+  links?: string[];
+}): Page {
+  const makeLoc = (matched: boolean) => ({
+    filter: () => ({
+      first: () => ({
+        isVisible: async () => matched,
+      }),
+    }),
+  });
+  return {
+    getByText: (pattern: RegExp) => makeLoc(myLibrary && pattern.test("My Library")),
+    getByRole: (role: string, opts?: { name?: RegExp }) => {
+      const list = role === "button" ? buttons : role === "link" ? links : [];
+      const matched = Boolean(opts?.name && list.some((label) => opts.name!.test(label)));
+      return makeLoc(matched);
+    },
+  } as unknown as Page;
+}
+
+test("readSciSpacePageLogin: サイドバー等の Login / Sign up ボタン・リンクで signed_out と判定する", async () => {
+  assert.equal(await readSciSpacePageLogin(createMockLoginPage({ buttons: ["Login", "Sign up"] })), "signed_out");
+  assert.equal(await readSciSpacePageLogin(createMockLoginPage({ links: ["Sign up for free"] })), "signed_out");
+  assert.equal(await readSciSpacePageLogin(createMockLoginPage({ buttons: ["Sign up"] })), "signed_out");
+});
+
+test("readSciSpacePageLogin: 本文の login やボタン以外の Login 文字だけでは signed_out にしない", async () => {
+  assert.equal(await readSciSpacePageLogin(createMockLoginPage({ buttons: ["Log in to continue"], links: ["About login"] })), undefined);
+  assert.equal(await readSciSpacePageLogin(createMockLoginPage({})), undefined);
+});
+
+test("readSciSpacePageLogin: My Library と Login が同時に見えるときは signed_in を優先する", async () => {
+  assert.equal(
+    await readSciSpacePageLogin(createMockLoginPage({ myLibrary: true, buttons: ["Login", "Sign up"] })),
+    "signed_in",
+  );
+});
+
+test("classifySciSpaceAccess: HTTP 403 などの根拠と未ログインの表示の両方を理由に残す", () => {
+  const access = classifySciSpaceAccess({
+    body: "You do not have access to this folder.",
+    folderStatus: 403,
+    loginState: "signed_out",
+  });
+  assert.equal(access?.state, "auth_required");
+  assert.match(access?.reason ?? "", /フォルダ API HTTP 403/);
+  assert.match(access?.reason ?? "", /画面に Login \/ Sign up が表示（pipeline 専用の Chrome で未ログイン）/);
+  assert.doesNotMatch(access?.reason ?? "", /ホームのログイン状態は未確認/);
 });
 

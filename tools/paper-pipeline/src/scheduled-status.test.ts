@@ -155,3 +155,19 @@ test("inbox がすべて打ち切り済みのときは stopped (all_given_up) �
   assert.equal(recovered.status.incident_id, null);
   assert.match(recovered.notification?.title ?? "", /回復/);
 });
+
+test("login_required の通知はサービス名ありで専用 Chrome を案内し、サービス名なしでは従来の文言を保つ", () => {
+  const withService = finishRun(run({
+    code: 15,
+    report: { ...pending, stop: { reason: "login_required", service: "SciSpace" } },
+  }), logPath, 3);
+  assert.match(withService.notification?.title ?? "", /SciSpace のログインまたは追加確認が必要です/);
+  assert.match(withService.notification?.body ?? "", /pipeline 専用の Chrome/);
+  assert.match(withService.notification?.body ?? "", /ふだんの Chrome では効きません/);
+  assert.doesNotMatch(withService.notification?.body ?? "", /毎時|15 分/);
+
+  const withoutService = finishRun(run({ code: 15 }), logPath, 3);
+  assert.equal(withoutService.status.service, null);
+  assert.match(withoutService.notification?.title ?? "", /ログインまたは追加確認が必要です/);
+  assert.match(withoutService.notification?.body ?? "", /ログインまたは追加確認/);
+});

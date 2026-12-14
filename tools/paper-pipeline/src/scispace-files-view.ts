@@ -87,12 +87,14 @@ export function classifySciSpaceAccess({
   loginPage,
   botChallenge,
   home,
+  loginState,
 }: {
   body: string;
   folderStatus?: number;
   loginPage?: boolean;
   botChallenge?: boolean;
   home?: "signed_out" | "signed_in";
+  loginState?: "signed_out" | "signed_in";
 }): { state: "auth_required" | "folder_unavailable" | "bot_challenge"; reason: string } | undefined {
   const blockedText = body.match(cloudFrontDenial)?.[0];
   if (blockedText || botChallenge) {
@@ -104,14 +106,18 @@ export function classifySciSpaceAccess({
     ? `フォルダ API HTTP ${folderStatus}`
     : "";
   const evidence = [folderError, statusError].filter(Boolean).join(" / ");
-  if (home === "signed_out") {
-    return { state: "auth_required", reason: [evidence, "ホームに Login または Sign up for free が表示"].filter(Boolean).join(" / ") };
+  const resolvedLoginState = loginState ?? home;
+  if (resolvedLoginState === "signed_out") {
+    return {
+      state: "auth_required",
+      reason: [evidence, "画面に Login / Sign up が表示（pipeline 専用の Chrome で未ログイン）"].filter(Boolean).join(" / "),
+    };
   }
   if (!evidence) return;
-  if (home === "signed_in" && folderStatus !== 401) {
-    return { state: "folder_unavailable", reason: `${evidence} / ホームに My Library が表示` };
+  if (resolvedLoginState === "signed_in" && folderStatus !== 401) {
+    return { state: "folder_unavailable", reason: `${evidence} / 画面に My Library が表示` };
   }
-  return { state: "auth_required", reason: `${evidence} / ホームのログイン状態は未確認` };
+  return { state: "auth_required", reason: `${evidence} / ログイン状態は未確認` };
 }
 
 export interface SciSpaceFolderElements {

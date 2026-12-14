@@ -1107,16 +1107,21 @@ test("画面付き SciSpace の待機期限を過ぎると診断を保存して�
   let respond: (response: Response) => void;
   let homeClosed = false;
   let signedIn = false;
-  const homeControls = {
-    first: () => homeControls,
-    filter: () => homeControls,
-    waitFor: async () => {},
-    isVisible: async () => true,
-  };
-  const homeLogin = {
-    first: () => homeLogin,
-    filter: () => homeLogin,
-    isVisible: async () => !signedIn,
+  const homeControls = (pattern: RegExp) => {
+    const matched = (signedIn && pattern.test("My Library")) || (!signedIn && (pattern.test("Login") || pattern.test("Sign up for free")));
+    return {
+      first: () => ({
+        filter: () => ({ first: () => ({ isVisible: async () => matched }) }),
+        isVisible: async () => matched,
+        waitFor: async () => {},
+      }),
+      filter: () => ({
+        first: () => ({
+          isVisible: async () => matched,
+          waitFor: async () => {},
+        }),
+      }),
+    };
   };
   const home = {
     on: () => {},
@@ -1125,8 +1130,8 @@ test("画面付き SciSpace の待機期限を過ぎると診断を保存して�
     isClosed: () => false,
     close: async () => { homeClosed = true; },
     bringToFront: async () => {},
-    locator: () => ({ getByText: () => homeLogin }),
-    getByText: () => homeControls,
+    getByText: (pattern: RegExp) => homeControls(pattern),
+    getByRole: (_role: string, opts?: { name?: RegExp }) => homeControls(opts?.name ?? /$^/),
   };
   const page = {
     url: () => url,
@@ -1159,7 +1164,7 @@ test("画面付き SciSpace の待機期限を過ぎると診断を保存して�
   assert.equal(homeClosed, true);
   assert.equal(readFileSync(join(root, dir, "folder.png"), "utf8"), "screenshot");
   assert.deepEqual(JSON.parse(readFileSync(join(root, dir, "status.json"), "utf8")), {
-    reason: "auth_required: SciSpace のログインが必要（This folder no longer exists. / フォルダ API HTTP 404 / ホームに Login または Sign up for free が表示）",
+    reason: "auth_required: SciSpace のログインが必要（This folder no longer exists. / フォルダ API HTTP 404 / 画面に Login / Sign up が表示（pipeline 専用の Chrome で未ログイン））",
     bodyExcerpt: "This folder no longer exists.",
     apiStatus: { folder: 404, session: 200 },
   });
@@ -1193,6 +1198,86 @@ test("SciSpace の原因不明のヘッドレス時間切れは画面表示の�
     waitUntilSpecifiedFolderReady(page, folderUrl, { headed: false, diagnosticsRoot: root }),
     (err) => err instanceof SciSpaceFolderLoginError && err.url === folderUrl,
   );
+});
+
+test("issue 386: フォルダ画面のサイドバー Login / Sign up と 403 で signed_out 判定し、Files 表が出ているときは成功にする", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "scispace-access-386-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.mock.timers.enable({ apis: ["Date"], now: 0 });
+  const origin = "https://scispace.com";
+  const folderUrl = `${origin}/folder/notebooks-enu289ww`;
+  let url = "about:blank";
+  let respond: (response: Response) => void;
+  let homeOpened = false;
+  let showFilesTable = false;
+
+  const makeLoc = (matched: boolean) => ({
+    filter: () => ({
+      first: () => ({ isVisible: async () => matched }),
+    }),
+    first: () => ({ isVisible: async () => matched }),
+    isVisible: async () => matched,
+  });
+
+  const page = {
+    url: () => url,
+    on: (_event: string, listener: typeof respond) => { respond = listener; },
+    goto: async (target: string) => {
+      url = target;
+      respond({
+        url: () => `${origin}/api/library/collection/enu289ww`,
+        status: () => 403,
+        request: () => ({ method: () => "GET" }),
+      } as Response);
+    },
+    context: () => ({
+      newPage: async () => {
+        homeOpened = true;
+        throw new Error("home tab should not open when folder page already shows Login");
+      },
+    }),
+    isClosed: () => false,
+    evaluate: async () => true,
+    title: async () => "Folder | SciSpace",
+    getByText: () => makeLoc(false),
+    getByRole: (role: string, opts?: { name?: RegExp }) => {
+      if (role === "button" && opts?.name?.test("Login")) return makeLoc(true);
+      if (showFilesTable && role === "button" && opts?.name?.test("Upload PDFs")) return makeLoc(true);
+      return makeLoc(false);
+    },
+    locator: (selector: string) => ({
+      first: () => ({
+        isVisible: async () => {
+          if (showFilesTable && /table|grid/i.test(selector)) return true;
+          return false;
+        },
+        waitFor: async () => {},
+      }),
+      innerText: async () => showFilesTable
+        ? "Upload PDFs\nFiles (12)\n2307.03172v3.pdf\nTL;DR\nUploaded on 18 Sep 2026"
+        : "Sidebar\nLogin\nSign up",
+      count: async () => (showFilesTable && /tr|row/i.test(selector) ? 1 : 0),
+    }),
+    screenshot: async () => Buffer.from("screenshot"),
+  } as unknown as Page;
+
+  await assert.rejects(
+    waitUntilSpecifiedFolderReady(page, folderUrl, { headed: false, diagnosticsRoot: root }),
+    (err) => err instanceof SciSpaceFolderLoginError
+      && /フォルダ API HTTP 403/.test(err.message)
+      && /画面に Login \/ Sign up が表示/.test(err.message)
+      && !/ホームのログイン状態は未確認/.test(err.message),
+  );
+  assert.equal(homeOpened, false);
+  const [dir] = readdirSync(root);
+  const statusJson = JSON.parse(readFileSync(join(root, dir, "status.json"), "utf8"));
+  assert.match(statusJson.reason, /フォルダ API HTTP 403/);
+  assert.match(statusJson.reason, /画面に Login \/ Sign up が表示（pipeline 専用の Chrome で未ログイン）/);
+  assert.doesNotMatch(statusJson.reason, /ホームのログイン状態は未確認/);
+
+  // Files 表が出ていれば Login ボタンが見えても成功とする
+  showFilesTable = true;
+  await waitUntilSpecifiedFolderReady(page, folderUrl, { headed: false, diagnosticsRoot: root });
 });
 
 test("issue 337: isRecordPageConfirmedForPaper はファイル名または題名が出ていることのみを今の論文として確認する", async () => {
