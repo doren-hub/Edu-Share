@@ -18,6 +18,7 @@ import {
   emptyState,
   isCompleted,
   loadState,
+  saveState,
   studioKickoffBegun,
   studioKickoffSettled,
   type PaperState,
@@ -437,7 +438,7 @@ export async function orchestrate(
   let waitingSince = 0;
   let studioBlocked = false;
   const repeatLimit = repeatedFailureCount && repeatedFailureCount > 0 ? repeatedFailureCount : repeatedFailureThreshold();
-  let lastFailureStreak: { stage: string; kind: string; count: number } | null = null;
+  let lastFailureStreak: { stage: string; kind: string; papers: Set<string> } | null = null;
   const onStudioQuota = () => {
     if (studioBlocked) return;
     studioBlocked = true;
@@ -525,6 +526,10 @@ export async function orchestrate(
         : `オーケストレータ: worker を呼びます → ${track.item.filename}`,
     );
     const stateBefore = loadPaperState(track.item);
+    if (stateBefore.lastFailure) {
+      delete stateBefore.lastFailure;
+      saveState(stateBefore);
+    }
 
     const harvestOnly = studioBlocked;
     let workerStop: ServiceStop | undefined;
@@ -636,23 +641,23 @@ export async function orchestrate(
     if (failure?.stage && failure?.kind) {
       addRunFailure(report, failure.stage, failure.kind);
       if (lastFailureStreak && lastFailureStreak.stage === failure.stage && lastFailureStreak.kind === failure.kind) {
-        lastFailureStreak.count += 1;
+        lastFailureStreak.papers.add(track.item.filename);
       } else {
-        lastFailureStreak = { stage: failure.stage, kind: failure.kind, count: 1 };
+        lastFailureStreak = { stage: failure.stage, kind: failure.kind, papers: new Set([track.item.filename]) };
       }
-      if (lastFailureStreak.count >= repeatLimit) {
+      if (lastFailureStreak.papers.size >= repeatLimit) {
         const failureDir = publicLogPath(join(track.item.paperDir, "failures"), homedir());
         report.stop = {
           reason: "repeated_failure",
           service: null,
           stage: failure.stage,
           kind: failure.kind,
-          count: lastFailureStreak.count,
+          count: lastFailureStreak.papers.size,
           failureDir,
         };
         stopCode = EXIT_REPEATED_FAILURE;
         logError(
-          `オーケストレータ: 同じ失敗（${failure.stage} / ${failure.kind}）が ${lastFailureStreak.count} 件連続したため終了します`,
+          `オーケストレータ: 同じ失敗（${failure.stage} / ${failure.kind}）が別々の論文で ${lastFailureStreak.papers.size} 件連続したため終了します`,
         );
         break;
       }

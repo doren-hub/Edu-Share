@@ -54,7 +54,7 @@ macOS の launchd を使って `paper-pipeline` を定期実行（例: 1 時間�
 - `quota_unavailable`、`inbox_error`、`process_check_error`、`fill_permission`
 
 `repeated_failure` と `no_progress` の使い分け:
-- `repeated_failure`: **1 回の実行の中**で、同じ段階・同じ種類の失敗が連続 N 件（既定 3、環境変数 `PAPER_PIPELINE_REPEATED_FAILURE_COUNT`）続いたときに、その場で残りの論文を止めて通知します（画面変更やサイト側の一時障害など、論文固有ではない原因の早期検知用）。この停止では原因が論文ではないため、停止の契機となった失敗は論文の失敗回数（`failed`）・打ち切り（`gave_up` / `giveUp`）には数えません。通知には段階・種類と最後の失敗記録の場所（`/failures/`）を含めます。
+- `repeated_failure`: **1 回の実行の中**で、同じ段階・同じ種類の失敗が**別々の論文で**連続 N 件（既定 3、環境変数 `PAPER_PIPELINE_REPEATED_FAILURE_COUNT`）続いたときに、その場で残りの論文を止めて通知します（画面変更やサイト側の一時障害など、論文固有ではない原因の早期検知用）。最初の N−1 件は通常の再試行カウンタ（メモリ上の `track.retries`）を 1 回ずつ進めますが、N 件目の契機では `track.retries` を進めずに即停止するため、`failed`・`gave_up`・`giveUp`（打ち切り）には数えません（1 本の論文だけが同じ原因で繰り返し失敗した場合は、別々の論文ではないため通常の再試行・打ち切りとして扱います）。通知には段階・種類と最後の失敗記録の場所（`/failures/`）を含めます。
 - `no_progress`: **実行をまたいで**、適格な入力があり完了 0 件だったパイプライン実行が連続 M 回（既定 3、環境変数 `PAPER_PIPELINE_NO_PROGRESS_RUNS`）続いたときに通知します。
 
 macOS では停止時と `ok` に回復した時に、停止 1 件につきそれぞれ 1 回通知します。通知の送信に失敗した場合は `notify_error` と `pending_notification` を残し、次回以降の定期実行または `--watchdog` で送り直します（送信できた通知は二重に送りません）。通知が無効（`PAPER_PIPELINE_NOTIFICATIONS=off` または macOS 以外）のときは失敗として扱わず、再送もしません。状態ファイルには論文やフォルダの URL、認証情報、サービス上のアカウント名を含めません。
