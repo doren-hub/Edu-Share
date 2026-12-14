@@ -35,11 +35,30 @@ export function watchSciSpaceApis(page: Page, folderUrl: string): SciSpaceApiSta
   return statuses;
 }
 
+const SCISPACE_SIGNED_OUT_ACTION_NAME = /^(?:Login|Sign up|Sign up for free)$/i;
+
+async function isLocatorVisibleSafe(locator: ReturnType<Page["getByText"]> | undefined): Promise<boolean> {
+  if (!locator) return false;
+  try {
+    return await locator.filter({ visible: true }).first().isVisible();
+  } catch {
+    return false;
+  }
+}
+
+export async function readSciSpacePageLogin(page: Page): Promise<"signed_out" | "signed_in" | undefined> {
+  if (await isLocatorVisibleSafe(page.getByText?.(/^My Library$/i))) return "signed_in";
+  for (const role of ["button", "link"] as const) {
+    if (await isLocatorVisibleSafe(page.getByRole?.(role, { name: SCISPACE_SIGNED_OUT_ACTION_NAME }))) {
+      return "signed_out";
+    }
+  }
+  return undefined;
+}
+
 export async function readSciSpaceHomeLogin(page: Page, homeUrl: string): Promise<"signed_out" | "signed_in" | undefined> {
   if (page.url().split(/[?#]/, 1)[0] !== homeUrl) return;
-  const login = page.locator('header, [role="banner"]').getByText(/^(?:Login|Sign up for free)$/i);
-  if (await login.filter({ visible: true }).first().isVisible().catch(() => false)) return "signed_out";
-  if (await page.getByText(/^My Library$/i).filter({ visible: true }).first().isVisible().catch(() => false)) return "signed_in";
+  return readSciSpacePageLogin(page);
 }
 
 const diagnosticsRoot = fileURLToPath(new URL("../logs/scispace-access", import.meta.url));

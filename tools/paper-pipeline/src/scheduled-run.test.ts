@@ -597,6 +597,7 @@ esac
   const log = readFileSync(logFile, "utf8");
   assert.match(log, /ログイン待ちを開始[\s\S]*スキップ: 別の定期実行スクリプトが動作中[\s\S]*ログイン待ちがタイムアウトしました/);
   assert.match(log, /注意: ログインまたは追加確認が完了しませんでした \(終了コード: 15\)/);
+  assert.match(log, /pipeline 専用の Chrome（\.chrome-profile）でログインまたは追加確認をしてください（ふだんの Chrome では効きません）/);
   assert.doesNotMatch(log, /ERROR:/);
   assert.equal(existsSync(lockDir), false);
   const rawStatus = readFileSync(statusPath, "utf8");

@@ -106,7 +106,7 @@ function applyOutcome(
   if (reason === "login_required" && service) {
     const displayName = service === "EduShare" ? "Edu Share" : service;
     message = `${displayName} のログインまたは追加確認が必要です`;
-    nextAction = `${displayName} にログインするか、Chrome で追加確認を完了してください`;
+    nextAction = `次回の定期実行で開く pipeline 専用の Chrome で ${displayName} にログインまたは追加確認を完了してください（ふだんの Chrome では効きません）`;
   } else if (reason === "all_given_up" && outcome.givenUpCount && outcome.givenUpCount > 0) {
     message = `inbox の論文 ${outcome.givenUpCount} 本がすべて打ち切り済みです`;
     nextAction = `打ち切り済みの ${outcome.givenUpCount} 本を確認し、再開する場合は --retry-given-up を付けて実行してください`;
