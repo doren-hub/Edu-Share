@@ -939,3 +939,71 @@ test("applySciSpaceMetaToPaperPage: ログイン済みなのに「資料情報�
   );
   assert.equal(editClicks, 0);
 });
+
+test("waitUntilUploadForm: ログイン後の再読込で一瞬だけ未ログイン表示が出ても「ログアウト」に切り替われば例外を投げない", { timeout: 5_000 }, async (t) => {
+  setInteractiveUi(true);
+  t.after(() => setInteractiveUi(true));
+  let visited = 0;
+  let pollInConfirm = 0;
+  let formReady = false;
+  let currentUrl = `${uploadAuth.baseUrl}/auth/login`;
+  let unblocked = false;
+  const page = {
+    url: () => currentUrl,
+    isClosed: () => {
+      if (unblocked) currentUrl = `${uploadAuth.baseUrl}/upload`;
+      return false;
+    },
+    bringToFront: async () => {
+      unblocked = true;
+    },
+    goto: async (url: string) => {
+      visited += 1;
+      currentUrl = url;
+      return { status: () => 200 };
+    },
+    waitForTimeout: async () => {
+      formReady = true;
+    },
+    getByRole: (role: string, opts?: { name?: string }) => {
+      if (role === "button" && opts?.name === "アップロードして取り込み") {
+        return { count: async () => (formReady ? 1 : 0) };
+      }
+      return { count: async () => 0 };
+    },
+    locator: (selector: string) => {
+      if (selector === "header") {
+        return {
+          getByRole: () => ({
+            getByRole: (role: string, opts?: { name?: string | RegExp }) => ({
+              first: () => ({
+                isVisible: async () => {
+                  if (visited === 0) return false;
+                  if (role === "button" && opts?.name === "ログアウト") {
+                    return pollInConfirm >= 2;
+                  }
+                  if (role === "link") {
+                    pollInConfirm += 1;
+                    return pollInConfirm < 2;
+                  }
+                  return false;
+                },
+              }),
+            }),
+          }),
+        };
+      }
+      if (selector.startsWith("input[type=\"file\"]")) {
+        return { count: async () => (formReady ? 1 : 0) };
+      }
+      return {
+        count: async () => 0,
+        innerText: async () => (!unblocked && visited === 0 ? "ログインが必要" : "アップロード"),
+      };
+    },
+  } as unknown as Page;
+
+  await waitUntilUploadForm(page, uploadAuth, { confirmMs: 120, pollMs: 20 });
+  assert.equal(visited, 1);
+  assert.equal(formReady, true);
+});

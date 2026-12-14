@@ -266,16 +266,20 @@ async function ensurePaperPageLoggedIn(
   }
 }
 
-export async function waitUntilUploadForm(page: Page, cfg: EduShareAuth): Promise<void> {
+export async function waitUntilUploadForm(
+  page: Page,
+  cfg: EduShareAuth,
+  opts?: EduShareLoginCheckOpts,
+): Promise<void> {
   const url = `${cfg.baseUrl}/upload`;
   const deadline = Date.now() + 30_000;
   while (true) {
     if (await uploadFormReady(page)) return;
-    if (await handleEduShareLogin(page, cfg)) {
+    if (await handleEduShareLogin(page, cfg, opts)) {
       await gotoEduShare(page, url);
       if (await uploadFormReady(page)) return;
       // Login was completed but this visit still requires authentication.
-      if (await isEduShareSignedOut(page, { confirmMs: 0 })) {
+      if (await isEduShareSignedOut(page, opts)) {
         throw new LoginWaitTimeoutError("Edu Share", "ログイン後もアップロード画面に入れません");
       }
     }
