@@ -19,7 +19,7 @@ import {
   shouldFillInbox,
 } from "./scheduled-run.ts";
 import { EXIT_QUOTA, EXIT_QUOTA_UNAVAILABLE, type NotebookQuotaConfig } from "./notebook-quota.ts";
-import { humanPauseMode, LoginWaitTimeoutError, NeedVisibleChromeError } from "./human.ts";
+import { humanPauseMode, loginService, LoginWaitTimeoutError, NeedVisibleChromeError } from "./human.ts";
 import { revealForLogin, runCatchingLogin } from "./cli.ts";
 import { SciSpaceFolderLoginError } from "./steps/scispace.ts";
 import type { AppConfig } from "./config.ts";
@@ -857,4 +857,56 @@ esac
   assert.match(status.message, /6 本/);
   assert.match(status.next_action, /--retry-given-up/);
   assert.ok(status.incident_id);
+});
+
+test("runCatchingLogin: Edu Share の未ログインは --no-reveal-login で終了コード 15 となり service=EduShare を記録する", async () => {
+  const dummySession = { page: {} } as unknown as BrowserSession;
+  const cfg = { noRevealLogin: true } as AppConfig;
+  let capturedService: string | null = null;
+  let exitCode: number | null = null;
+
+  await assert.rejects(
+    async () => {
+      await runCatchingLogin(
+        dummySession,
+        cfg,
+        async () => {
+          throw new NeedVisibleChromeError("Edu Share", "https://edushare.example.test/auth/login");
+        },
+        {
+          onLoginRequired: (err) => {
+            capturedService = loginService(err.context, err.url);
+            throw new Error(`stop:${capturedService}`);
+          },
+          exit: (code) => {
+            exitCode = code;
+            throw new Error(`exit:${code}`);
+          },
+        },
+      );
+    },
+    /stop:EduShare/,
+  );
+  assert.equal(capturedService, "EduShare");
+
+  await assert.rejects(
+    async () => {
+      await runCatchingLogin(
+        dummySession,
+        cfg,
+        async () => {
+          throw new NeedVisibleChromeError("Edu Share", "https://edushare.example.test/auth/login");
+        },
+        {
+          closeBrowser: async () => {},
+          exit: (code) => {
+            exitCode = code;
+            throw new Error(`exit:${code}`);
+          },
+        },
+      );
+    },
+    /exit:15/,
+  );
+  assert.equal(exitCode, EXIT_LOGIN_REQUIRED);
 });

@@ -166,6 +166,15 @@ test("login_required の通知はサービス名ありで専用 Chrome を案内
   assert.match(withService.notification?.body ?? "", /ふだんの Chrome では効きません/);
   assert.doesNotMatch(withService.notification?.body ?? "", /毎時|15 分/);
 
+  const eduShare = finishRun(run({
+    code: 15,
+    report: { ...pending, stop: { reason: "login_required", service: "EduShare" } },
+  }), logPath, 3);
+  assert.equal(eduShare.status.service, "EduShare");
+  assert.match(eduShare.notification?.title ?? "", /Edu Share のログインまたは追加確認が必要です/);
+  assert.match(eduShare.notification?.body ?? "", /pipeline 専用の Chrome/);
+  assert.match(eduShare.notification?.body ?? "", /ふだんの Chrome では効きません/);
+
   const withoutService = finishRun(run({ code: 15 }), logPath, 3);
   assert.equal(withoutService.status.service, null);
   assert.match(withoutService.notification?.title ?? "", /ログインまたは追加確認が必要です/);
