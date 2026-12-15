@@ -232,6 +232,7 @@ const INDUSTRY_KEYWORDS: Record<string, string[]> = {
     "drone",
     "UAV",
     "traffic",
+    "transportation",
     "mobility",
     "自動車",
     "自動運転",
@@ -680,6 +681,44 @@ export function matchesEntertainmentGame(haystackRaw: string): boolean {
   return stripped.includes("ゲーム");
 }
 
+/**
+ * 生命科学分野の cellular について、cellular network 等の通信・計算機文脈を除外して判定する。
+ */
+export function matchesBiologyCellular(haystackRaw: string): boolean {
+  if (!/\bcellular\b/i.test(haystackRaw)) return false;
+  const stripped = haystackRaw.replace(
+    /\bcellular\s+(?:networks?|communications?|systems?|automata|traffic|base\s+stations?|iot)\b/gi,
+    " ",
+  );
+  return /\bcellular\b/i.test(stripped);
+}
+
+/**
+ * メディア・エンタメ分野の film について、thin film 等の材料・半導体文脈を除外して判定する。
+ */
+export function matchesCinemaFilm(haystackRaw: string): boolean {
+  if (!/\bfilms?\b/i.test(haystackRaw)) return false;
+  const stripped = haystackRaw
+    .replace(
+      /\b(?:thin|thick|polymer|nano|optical|oxide|metal|carbon|piezoelectric|dielectric|ferroelectric|bio)[- ]films?\b/gi,
+      " ",
+    )
+    .replace(/\bfilms?\s+(?:deposition|thickness|growth|fabrication|coating)\b/gi, " ");
+  return /\bfilms?\b/i.test(stripped);
+}
+
+/**
+ * モビリティ・交通分野の traffic について、network traffic 等の通信文脈を除外して判定する。
+ */
+export function matchesMobilityTraffic(haystackRaw: string): boolean {
+  if (!/\btraffic\b/i.test(haystackRaw)) return false;
+  const stripped = haystackRaw.replace(
+    /\b(?:network|internet|packet|data|web|tcp|http|malicious|encrypted)\s+traffic\b/gi,
+    " ",
+  );
+  return /\btraffic\b/i.test(stripped);
+}
+
 type IndustryKeywordMatcher = RegExp | ((haystackRaw: string) => boolean);
 
 const INDUSTRY_WORD_PATTERNS: Record<string, IndustryKeywordMatcher> = {
@@ -697,12 +736,28 @@ const INDUSTRY_WORD_PATTERNS: Record<string, IndustryKeywordMatcher> = {
   CMO: /\bCMOs?\b/,
   crop: /\bcrops?\b/i,
   farm: /\bfarm\w*\b/i,
+  sport: /\bsports?\b/i,
+  labor: /\blabors?\b/i,
+  labour: /\blabours?\b/i,
+  marine: /\bmarine\b/i,
+  legal: /\blegal(?:ly|ity)?\b/i,
+  rocket: /\brockets?\b/i,
+  exercise: /\bexercises?\b/i,
+  drone: /\bdrones?\b/i,
+  bank: /\bbanks?\b/i,
+  movie: /\bmovies?\b/i,
+  gaming: /\bgaming\b/i,
+  weather: /\bweather\b/i,
+  retail: /\bretail\w*\b/i,
   localization: matchesRoboticsLocalization,
   language: matchesEducationLanguage,
   言語: matchesEducationJapaneseLanguage,
   物理: matchesPhysicsJapanese,
   reaction: matchesChemicalReaction,
   ゲーム: matchesEntertainmentGame,
+  cellular: matchesBiologyCellular,
+  film: matchesCinemaFilm,
+  traffic: matchesMobilityTraffic,
 };
 
 export function isOtherIndustryValue(v: string): boolean {

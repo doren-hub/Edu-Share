@@ -440,6 +440,25 @@ test("pickPaperIndustry: 多義語と除外語の回帰テスト", () => {
   const marketing = matchPaperIndustries(industries, "マーケティングと広告キャンペーンの効果測定");
   assert.equal(marketing[0]?.industry, "経営・マーケティング");
   assert.ok(!marketing.some((m) => m.industry === "経済・金融"));
+
+  // 短い英単語の部分一致・複合語誤判定を防ぐ
+  assert.equal(pickPaperIndustry(industries, "Public transportation system optimization"), "モビリティ・交通");
+  assert.ok(!matchPaperIndustries(industries, "Public transportation system optimization").some((m) => m.industry === "スポーツ"));
+  assert.ok(!matchPaperIndustries(industries, "Collaborative laboratory experiments").some((m) => m.industry === "社会・政策・法"));
+  assert.ok(!matchPaperIndustries(industries, "Submarine acoustic detection").some((m) => m.industry === "環境・地球科学"));
+  assert.ok(!matchPaperIndustries(industries, "Cellular network resource allocation").some((m) => m.industry === "生命科学"));
+  assert.ok(!matchPaperIndustries(industries, "Thin film deposition on silicon").some((m) => m.industry === "メディア・エンタメ"));
+  assert.ok(!matchPaperIndustries(industries, "Network traffic classification").some((m) => m.industry === "モビリティ・交通"));
+
+  // 多義語（space, orbit, learning, model, network, market, policy）の境界テスト
+  assert.ok(!matchPaperIndustries(industries, "Hilbert space and color space").some((m) => m.industry === "宇宙・天文"));
+  assert.ok(!matchPaperIndustries(industries, "Molecular orbital energy levels").some((m) => m.industry === "宇宙・天文"));
+  assert.equal(pickPaperIndustry(industries, "Machine learning optimization"), "AI・データ");
+  assert.ok(!matchPaperIndustries(industries, "Machine learning optimization").some((m) => m.industry === "言語・教育"));
+  assert.ok(!matchPaperIndustries(industries, "Business model innovation").some((m) => m.industry === "AI・データ"));
+  assert.ok(!matchPaperIndustries(industries, "Neural network and social network analysis").some((m) => m.industry === "IT・通信"));
+  assert.ok(!matchPaperIndustries(industries, "Supermarket pricing and market share").some((m) => m.industry === "経済・金融"));
+  assert.ok(!matchPaperIndustries(industries, "Reinforcement learning policy gradient").some((m) => m.industry === "社会・政策・法"));
 });
 
 test("matchPaperIndustries: 全候補・スコア・一致キーワードをスコア降順で返す", () => {
