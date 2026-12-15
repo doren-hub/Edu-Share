@@ -130,7 +130,7 @@ function loadRouteModule(fakeClient: ReturnType<typeof makeFakeSupabase>, calls:
     if (specifier === "@/lib/paper-authors") return paperAuthors;
     throw new Error(`Unexpected import: ${specifier}`);
   }) as {
-    GET: () => Promise<Response>;
+    GET: (request?: Request) => Promise<Response>;
     dynamic: string;
     runtime: string;
   };
@@ -285,4 +285,78 @@ test("GET /api/papers/meta は業界選択肢が空のとき 500 を返す", asy
   assert.equal(body.error, "分野選択肢が取得できませんでした");
   assert.equal(res.headers.get("Cache-Control"), "no-store");
   assert.deepEqual(writes, []);
+});
+
+test("GET /api/papers/meta?include=description は説明文本文を返し、非公開列や書き込みを行わない", async () => {
+  const writes: string[] = [];
+  const queries: QueryLog[] = [];
+  const calls: string[] = [];
+
+  const fakeClient = makeFakeSupabase({
+    picklistRows: [{ value: "生命科学" }, { value: "数学" }],
+    paperPages: [
+      [
+        {
+          id: "paper-desc-1",
+          title: "Cell Biology Study",
+          source_name: "Alice",
+          industry: "医療・健康",
+          industries: ["医療・健康"],
+          publication_year: 2025,
+          paper_doi: null,
+          paper_venue: null,
+          paper_authors: ["Alice"],
+          description: "  Gene expression and cellular signaling.  ",
+          processing_status: "ready",
+          created_at: "2026-01-01T00:00:00Z",
+        },
+        {
+          id: "paper-desc-2",
+          title: "Empty Desc",
+          source_name: "Bob",
+          industry: null,
+          industries: null,
+          publication_year: 2025,
+          paper_doi: null,
+          paper_venue: null,
+          paper_authors: ["Bob"],
+          description: "   ",
+          processing_status: "ready",
+          created_at: "2026-01-02T00:00:00Z",
+        },
+      ],
+    ],
+    writes,
+    queries,
+  });
+
+  const route = loadRouteModule(fakeClient, calls);
+  const res = await route.GET(
+    new Request("http://localhost:3000/api/papers/meta?include=description"),
+  );
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("Cache-Control"), "no-store");
+  assert.deepEqual(writes, []);
+  assert.deepEqual(calls, []);
+
+  const testsQuery = queries.find((q) => q.table === "tests");
+  assert.ok(testsQuery);
+  for (const privateCol of ["user_id", "file_path", "storage_key", "extracted_text", "email"]) {
+    assert.ok(!testsQuery.selectCols?.includes(privateCol), `${privateCol} should not be selected`);
+  }
+
+  const body = (await res.json()) as {
+    papers: Array<Record<string, unknown>>;
+  };
+  assert.equal(body.papers[0]?.description, "Gene expression and cellular signaling.");
+  assert.equal(body.papers[1]?.description, "");
+  assert.equal("user_id" in (body.papers[0] ?? {}), false);
+
+  const resOther = await route.GET(
+    new Request("http://localhost:3000/api/papers/meta?include=other"),
+  );
+  const bodyOther = (await resOther.json()) as {
+    papers: Array<Record<string, unknown>>;
+  };
+  assert.equal("description" in (bodyOther.papers[0] ?? {}), false);
 });
