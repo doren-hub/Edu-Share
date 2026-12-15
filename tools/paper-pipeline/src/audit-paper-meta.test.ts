@@ -304,17 +304,22 @@ test("エラー時（接続失敗・200 以外・JSON 形不正・業界選択�
   assert.equal(emptyIndErr.exitCode, 1);
   assert.match(emptyIndErr.stderr, /形式が想定と異なります/);
 
-  const timeoutErr = await runCli(["--base-url", "http://localhost:3000"], {
-    timeoutMs: 10,
-    fetchImpl: async (_input, init) =>
-      new Promise<Response>((_resolve, reject) => {
-        init?.signal?.addEventListener("abort", () => {
-          reject(init.signal?.reason ?? new Error("Aborted"));
-        });
-      }),
-  });
-  assert.equal(timeoutErr.exitCode, 1);
-  assert.match(timeoutErr.stderr, /接続に失敗/);
+  const keepAlive = setTimeout(() => {}, 5000);
+  try {
+    const timeoutErr = await runCli(["--base-url", "http://localhost:3000"], {
+      timeoutMs: 10,
+      fetchImpl: async (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(init.signal?.reason ?? new Error("Aborted"));
+          });
+        }),
+    });
+    assert.equal(timeoutErr.exitCode, 1);
+    assert.match(timeoutErr.stderr, /接続に失敗/);
+  } finally {
+    clearTimeout(keepAlive);
+  }
 
   await assert.rejects(
     () =>
