@@ -381,7 +381,7 @@ export async function ensureIndustry(page: Page, haystack: string, state?: Paper
   if (current.trim()) {
     const otherText = await page
       .locator("label")
-      .filter({ hasText: "業界 1（その他の内容）" })
+      .filter({ hasText: /^(業界|分野) 1（その他の内容）/ })
       .first()
       .locator("input")
       .inputValue()

@@ -281,6 +281,8 @@ test("GET /api/papers/meta は業界選択肢が空のとき 500 を返す", asy
   const route = loadRouteModule(fakeClient, calls);
   const res = await route.GET();
   assert.equal(res.status, 500);
+  const body = await res.json();
+  assert.equal(body.error, "分野選択肢が取得できませんでした");
   assert.equal(res.headers.get("Cache-Control"), "no-store");
   assert.deepEqual(writes, []);
 });

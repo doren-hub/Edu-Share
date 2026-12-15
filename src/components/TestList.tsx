@@ -117,7 +117,7 @@ function verboseMetaTitle(
       const doi = normalizePaperDoiDisplay(t.paper_doi);
       const industriesText = displayPaperIndustries(t.industries, t.industry);
       parts.push(
-        `著者: ${authorsFull}${industriesText || t.publication_year ? ` · 業界: ${industriesText || "—"} · 発表年: ${t.publication_year ? `${t.publication_year}年` : "—"}` : ""}${venue ? ` · 掲載: ${venue}` : ""}${doi ? ` · DOI: ${doi}` : ""}`,
+        `著者: ${authorsFull}${industriesText || t.publication_year ? ` · 分野: ${industriesText || "—"} · 発表年: ${t.publication_year ? `${t.publication_year}年` : "—"}` : ""}${venue ? ` · 掲載: ${venue}` : ""}${doi ? ` · DOI: ${doi}` : ""}`,
       );
     } else {
       parts.push(
@@ -382,7 +382,7 @@ export function TestList({
                         {(displayPaperIndustries(t.industries, t.industry) || t.publication_year) ? (
                           <>
                             {" · "}
-                            業界:{" "}
+                            分野:{" "}
                             <span className="font-medium text-zinc-800">
                               {displayPaperIndustries(t.industries, t.industry) || "—"}
                             </span>

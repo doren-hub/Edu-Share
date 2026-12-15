@@ -257,7 +257,7 @@ export function TestMetadataEditor({ initial }: { initial: TestMetadataInitial }
         for (const raw of industries) {
           const v = raw.trim();
           if (!v) continue;
-          const ind = assertStoredPickWithOther(v, indVals, true, "業界");
+          const ind = assertStoredPickWithOther(v, indVals, true, "分野");
           if (!ind.ok) {
             setError(ind.message);
             return;

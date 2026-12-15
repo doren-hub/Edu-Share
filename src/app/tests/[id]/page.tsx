@@ -567,7 +567,7 @@ export default async function TestDetailPage({
                 </dd>
               </div>
               <div>
-                <dt className="text-zinc-500">業界</dt>
+                <dt className="text-zinc-500">分野</dt>
                 <dd className="font-medium text-zinc-900">
                   {displayPaperIndustries(test.industries, test.industry) || "—"}
                 </dd>

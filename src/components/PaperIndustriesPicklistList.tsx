@@ -33,14 +33,14 @@ export function PaperIndustriesPicklistList({ values, onChange }: Props) {
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-end justify-between gap-2">
-        <p className="text-xs font-medium text-violet-950">業界（任意・複数可）</p>
+        <p className="text-xs font-medium text-violet-950">分野（任意・複数可）</p>
         <button
           type="button"
           disabled={rows.length >= MAX_INDUSTRIES}
           onClick={addRow}
           className="rounded-md border border-violet-300 bg-white px-2 py-1 text-xs font-medium text-violet-900 hover:bg-violet-100 disabled:cursor-not-allowed disabled:opacity-50"
         >
-          ＋業界を追加
+          ＋分野を追加
         </button>
       </div>
       {rows.map((v, i) => (
@@ -48,7 +48,7 @@ export function PaperIndustriesPicklistList({ values, onChange }: Props) {
           <div className="min-w-0 flex-1">
             <PicklistField
               category="paper_industry"
-              label={`業界 ${i + 1}`}
+              label={`分野 ${i + 1}`}
               id={i === 0 ? "paper-industry" : `paper-industry-${i}`}
               value={v}
               onChange={(nv) => setRow(i, nv)}

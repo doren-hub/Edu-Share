@@ -124,7 +124,7 @@ export function PaperGlobalGraphClient() {
             {/* 業界フィルター */}
             <div className="flex items-center gap-1.5">
               <label htmlFor="industry-filter" className="sr-only">
-                業界
+                分野
               </label>
               <select
                 id="industry-filter"
@@ -132,13 +132,13 @@ export function PaperGlobalGraphClient() {
                 onChange={(e) => handleIndustryChange(e.target.value)}
                 className="rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
               >
-                <option value="">すべての業界</option>
+                <option value="">すべての分野</option>
                 {data?.availableIndustries.map((ind) => (
                   <option key={ind} value={ind}>
                     {ind}
                   </option>
                 ))}
-                <option value="__empty__">（業界未設定）</option>
+                <option value="__empty__">（分野未設定）</option>
               </select>
             </div>
 
@@ -294,7 +294,7 @@ export function PaperGlobalGraphClient() {
             {data.totalCount} 件）
           </h2>
           <p className="mx-auto mt-2 max-w-lg text-sm text-zinc-600">
-            一度に大量の論文を描画すると画面が複雑になり判読が困難になるため、グラフは200件以下で描画されます。上の「業界」や「発表年」のフィルターを選択して対象を絞り込んでください。
+            一度に大量の論文を描画すると画面が複雑になり判読が困難になるため、グラフは200件以下で描画されます。上の「分野」や「発表年」のフィルターを選択して対象を絞り込んでください。
           </p>
         </div>
       ) : data.nodes.length === 0 ? (
@@ -304,7 +304,7 @@ export function PaperGlobalGraphClient() {
             条件に一致する論文が見つかりませんでした。
           </p>
           <p className="mt-1 text-xs text-zinc-500">
-            業界や発表年の条件を変更するか、絞り込みを解除してお試しください。
+            分野や発表年の条件を変更するか、絞り込みを解除してお試しください。
           </p>
           {hasFilter ? (
             <button

@@ -86,7 +86,7 @@ export default async function PaperTestsPage() {
           </div>
         </div>
         <p className="max-w-2xl text-sm text-zinc-600">
-          論文PDFから取り込んだテストだけを表示しています。クイズCSV・単語帳CSV・スライド・動画が揃ったときだけ「受験可能」になります。足りない資料は「未」バッジで示します。業界・著者・発表年{studyStatuses.signedIn ? "・学習ステータス" : ""}とテキスト検索で絞り込み、並び順も選べます。
+          論文PDFから取り込んだテストだけを表示しています。クイズCSV・単語帳CSV・スライド・動画が揃ったときだけ「受験可能」になります。足りない資料は「未」バッジで示します。分野・著者・発表年{studyStatuses.signedIn ? "・学習ステータス" : ""}とテキスト検索で絞り込み、並び順も選べます。
           {!globalEmpty ? (
             <span className="text-zinc-500">（全 {paperCount ?? list.length} 件）</span>
           ) : null}

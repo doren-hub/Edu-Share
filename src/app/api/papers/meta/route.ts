@@ -78,7 +78,7 @@ export async function GET() {
 
   if (picklistError) {
     return NextResponse.json(
-      { error: "業界選択肢の取得に失敗しました" },
+      { error: "分野選択肢の取得に失敗しました" },
       { status: 500, headers: NO_STORE_HEADERS },
     );
   }
@@ -93,7 +93,7 @@ export async function GET() {
 
   if (industryOptions.length === 0) {
     return NextResponse.json(
-      { error: "業界選択肢が取得できませんでした" },
+      { error: "分野選択肢が取得できませんでした" },
       { status: 500, headers: NO_STORE_HEADERS },
     );
   }

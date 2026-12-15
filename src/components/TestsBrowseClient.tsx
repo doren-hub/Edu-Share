@@ -512,7 +512,7 @@ export function TestsBrowseClient({
                     <div className={`grid gap-3 ${showStudyStatus ? "sm:grid-cols-2 lg:grid-cols-4" : "sm:grid-cols-3"}`}>
                       <div className="flex min-w-0 flex-col gap-1">
                         <label htmlFor="paper-filter-industry" className="text-xs font-medium text-zinc-600">
-                          業界
+                          分野
                         </label>
                         <select
                           id="paper-filter-industry"
@@ -526,7 +526,7 @@ export function TestsBrowseClient({
                         >
                           <option value="">すべて</option>
                           {paperIndustryOpts.hasEmpty ? (
-                            <option value={EMPTY_SENTINEL}>（業界未設定）</option>
+                            <option value={EMPTY_SENTINEL}>（分野未設定）</option>
                           ) : null}
                           {paperIndustryOpts.values.map((ind) => (
                             <option key={ind} value={ind}>
@@ -557,7 +557,7 @@ export function TestsBrowseClient({
                         </select>
                         {paperIndustry ? (
                           <p className="text-[11px] leading-snug text-zinc-500">
-                            業界を選ぶと、著者と発表年の候補が絞り込まれます。
+                            分野を選ぶと、著者と発表年の候補が絞り込まれます。
                           </p>
                         ) : null}
                       </div>

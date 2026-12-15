@@ -284,7 +284,7 @@ export function PaperGraphSvg({
                   if (rect) {
                     const metaParts: string[] = [];
                     if (node.industries && node.industries.length > 0) {
-                      metaParts.push(`業界: ${node.industries.join(", ")}`);
+                      metaParts.push(`分野: ${node.industries.join(", ")}`);
                     }
                     if (node.publicationYear) {
                       metaParts.push(`発表年: ${node.publicationYear}年`);
