@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   isOtherIndustryValue,
+  matchPaperIndustries,
   matchesEducationJapaneseLanguage,
   matchesEducationLanguage,
   matchesExistingPaper,
@@ -136,13 +137,36 @@ test("pickBestOption: 最長一致", () => {
 });
 
 const industries = [
-  "AI・データ", "IT・通信", "半導体・電子デバイス", "エネルギー・資源", "宇宙・天文",
-  "基礎科学（物理・数学）", "医療・ライフサイエンス", "農業・食品", "ロボティクス",
-  "建設・インフラ", "経済・金融", "言語・教育", "その他",
+  "AI・データ",
+  "IT・通信",
+  "半導体・電子デバイス",
+  "ロボティクス",
+  "モビリティ・交通",
+  "宇宙・天文",
+  "エネルギー・資源",
+  "環境・地球科学",
+  "建設・インフラ",
+  "医療・健康",
+  "生命科学",
+  "農業・食品",
+  "物理",
+  "数学",
+  "化学・素材",
+  "経済・金融",
+  "経営・マーケティング",
+  "心理・人間科学",
+  "社会・政策・法",
+  "防衛・安全保障",
+  "言語・教育",
+  "音楽",
+  "メディア・エンタメ",
+  "スポーツ",
+  "その他",
 ];
 
 const examples: [string, string][] = [
   ["machine learning with neural networks", "AI・データ"],
+  ["mechanistic interpretability and steering vector in reasoning model", "AI・データ"],
   ["telecom software", "IT・通信"],
   ["semiconductor photonic display 光電融合", "半導体・電子デバイス"],
   ["Review of Nanosheet Transistors Technology", "半導体・電子デバイス"],
@@ -151,22 +175,40 @@ const examples: [string, string][] = [
   ["gate-all-around chiplet packaging and interconnects", "半導体・電子デバイス"],
   ["ナノシートトランジスタの電気的特性", "半導体・電子デバイス"],
   ["SmartNIC and browser architecture in network systems", "IT・通信"],
-  ["wave equation and quantum relativity in physics", "基礎科学（物理・数学）"],
+  ["wave equation and quantum relativity in physics", "物理"],
   ["Large language models and LLM reasoning with transformers", "AI・データ"],
   ["astrophysics and supermassive black hole with space telescope", "宇宙・天文"],
+  ["Starship reusable rocket launch vehicle", "宇宙・天文"],
   ["renewable energy", "エネルギー・資源"],
   ["galaxy astronomy", "宇宙・天文"],
-  ["arXiv survey of Schwarzschild and Einstein general relativity", "基礎科学（物理・数学）"],
-  ["数学の論文", "基礎科学（物理・数学）"],
-  ["clinical genomics", "医療・ライフサイエンス"],
+  ["arXiv survey of Schwarzschild and Einstein general relativity", "物理"],
+  ["相対論の論文", "物理"],
+  ["数学の論文", "数学"],
+  ["モジュライ空間の幾何学", "数学"],
+  ["Moduli space of algebraic curves", "数学"],
+  ["clinical genomics", "医療・健康"],
+  ["epidemiology of sleep duration and heat stroke mortality", "医療・健康"],
+  ["molecular biology and protein structure in cellular genomics", "生命科学"],
   ["Agricultural robot for crop monitoring on a farm", "農業・食品"],
   ["圃場の作物と農業の研究", "農業・食品"],
   ["Monitoring crops on farms", "農業・食品"],
   ["Farming automation", "農業・食品"],
   ["Mobile robot path tracking with pure pursuit and kinematics", "ロボティクス"],
+  ["autonomous driving and electric vehicle mobility", "モビリティ・交通"],
+  ["サンゴ白化と気候変動への適応", "環境・地球科学"],
+  ["coral bleaching and climate adaptation", "環境・地球科学"],
   ["civil engineering construction", "建設・インフラ"],
+  ["catalyst design in polymer chemistry", "化学・素材"],
   ["financial economics", "経済・金融"],
+  ["omnichannel marketing and Google Ads advertising for CMO", "経営・マーケティング"],
+  ["マーケティングと広告戦略の分析", "経営・マーケティング"],
+  ["cognitive psychology and ergonomics under time pressure", "心理・人間科学"],
+  ["public policy and sociology of labor welfare", "社会・政策・法"],
+  ["national security and military defense deterrence", "防衛・安全保障"],
   ["language education", "言語・教育"],
+  ["chord progression and counterpoint in Chopin music", "音楽"],
+  ["video game journalism and cinema broadcasting", "メディア・エンタメ"],
+  ["athletic physical training for marathon sport", "スポーツ"],
 ];
 for (const [text, expected] of examples) {
   test(`pickPaperIndustry: ${text}`, () => {
@@ -192,7 +234,20 @@ test("pickPaperIndustry: 汎用的な学術語や未知の分野を既定分類�
 });
 
 test("pickPaperIndustry: 旧選択肢・自由入力値・その他を返さない", () => {
-  const obsolete = ["医療・ヘルスケア", "金融・保険", "教育・研究", "製造業", "エネルギー・インフラ", "小売・流通", "メディア・エンタメ", "公共・非営利", "AI", "宇宙", "数学", "生命科学", "電子ペーパー"];
+  const obsolete = [
+    "医療・ライフサイエンス",
+    "基礎科学（物理・数学）",
+    "医療・ヘルスケア",
+    "金融・保険",
+    "教育・研究",
+    "製造業",
+    "エネルギー・インフラ",
+    "小売・流通",
+    "公共・非営利",
+    "AI",
+    "宇宙",
+    "電子ペーパー",
+  ];
   for (const option of obsolete) {
     assert.equal(pickPaperIndustry([option, "その他"], option), "");
   }
@@ -350,4 +405,76 @@ test("pickPaperIndustry: 単独の programming が数理計画法や教育を IT
   assert.equal(pickPaperIndustry(industries, "Linear programming for crop planning on farms"), "農業・食品");
   // プログラミング教育が IT・通信 ではなく 言語・教育 になる
   assert.equal(pickPaperIndustry(industries, "Programming education for children in schools"), "言語・教育");
+});
+
+test("pickPaperIndustry: その他を除く 24 分野すべてに最低 1 件の正例がある", () => {
+  const expected24 = industries.filter((i) => i !== "その他");
+  assert.equal(expected24.length, 24);
+  const covered = new Set(examples.map(([, expected]) => expected));
+  for (const ind of expected24) {
+    assert.ok(covered.has(ind), `missing positive example for: ${ind}`);
+  }
+});
+
+test("pickPaperIndustry: 多義語と除外語の回帰テスト", () => {
+  // 地球物理 -> 環境・地球科学（物理にはならない）
+  const geophysics = matchPaperIndustries(industries, "地球物理と地質の研究");
+  assert.equal(geophysics[0]?.industry, "環境・地球科学");
+  assert.ok(!geophysics.some((m) => m.industry === "物理"));
+
+  // 物理層 -> 物理にならない
+  assert.ok(!matchPaperIndustries(industries, "物理層の通信プロトコル").some((m) => m.industry === "物理"));
+
+  // reaction time -> 化学・素材にならない、catalyst があれば化学・素材になる
+  assert.ok(!matchPaperIndustries(industries, "Measurement of reaction time in human decision making").some((m) => m.industry === "化学・素材"));
+  const reactionWithCatalyst = matchPaperIndustries(industries, "Reaction time and catalyst activity");
+  assert.ok(reactionWithCatalyst.some((m) => m.industry === "化学・素材" && m.matchedKeywords.includes("catalyst")));
+
+  // product launch -> 宇宙・天文にならない
+  assert.ok(!matchPaperIndustries(industries, "New product launch strategy in retail").some((m) => m.industry === "宇宙・天文"));
+
+  // programming language -> 言語・教育にならない
+  assert.ok(!matchPaperIndustries(industries, "Design of a programming language").some((m) => m.industry === "言語・教育"));
+
+  // マーケティング・広告 -> 経営・マーケティングになり、経済・金融にはならない
+  const marketing = matchPaperIndustries(industries, "マーケティングと広告キャンペーンの効果測定");
+  assert.equal(marketing[0]?.industry, "経営・マーケティング");
+  assert.ok(!marketing.some((m) => m.industry === "経済・金融"));
+
+  // 短い英単語の部分一致・複合語誤判定を防ぐ
+  assert.equal(pickPaperIndustry(industries, "Public transportation system optimization"), "モビリティ・交通");
+  assert.ok(!matchPaperIndustries(industries, "Public transportation system optimization").some((m) => m.industry === "スポーツ"));
+  assert.ok(!matchPaperIndustries(industries, "Collaborative laboratory experiments").some((m) => m.industry === "社会・政策・法"));
+  assert.ok(!matchPaperIndustries(industries, "Submarine acoustic detection").some((m) => m.industry === "環境・地球科学"));
+  assert.ok(!matchPaperIndustries(industries, "Cellular network resource allocation").some((m) => m.industry === "生命科学"));
+  assert.ok(!matchPaperIndustries(industries, "Thin film deposition on silicon").some((m) => m.industry === "メディア・エンタメ"));
+  assert.ok(!matchPaperIndustries(industries, "Network traffic classification").some((m) => m.industry === "モビリティ・交通"));
+
+  // 多義語（space, orbit, learning, model, network, market, policy）の境界テスト
+  assert.ok(!matchPaperIndustries(industries, "Hilbert space and color space").some((m) => m.industry === "宇宙・天文"));
+  assert.ok(!matchPaperIndustries(industries, "Molecular orbital energy levels").some((m) => m.industry === "宇宙・天文"));
+  assert.equal(pickPaperIndustry(industries, "Machine learning optimization"), "AI・データ");
+  assert.ok(!matchPaperIndustries(industries, "Machine learning optimization").some((m) => m.industry === "言語・教育"));
+  assert.ok(!matchPaperIndustries(industries, "Business model innovation").some((m) => m.industry === "AI・データ"));
+  assert.ok(!matchPaperIndustries(industries, "Neural network and social network analysis").some((m) => m.industry === "IT・通信"));
+  assert.ok(!matchPaperIndustries(industries, "Supermarket pricing and market share").some((m) => m.industry === "経済・金融"));
+  assert.ok(!matchPaperIndustries(industries, "Reinforcement learning policy gradient").some((m) => m.industry === "社会・政策・法"));
+});
+
+test("matchPaperIndustries: 全候補・スコア・一致キーワードをスコア降順で返す", () => {
+  const results = matchPaperIndustries(
+    industries,
+    "Music cognition and cognitive psychology of chord progression",
+  );
+  assert.ok(results.length >= 2);
+  assert.deepEqual(
+    results.map((r) => r.industry),
+    ["音楽", "心理・人間科学"],
+  );
+  assert.ok(results[0].score >= results[1].score);
+  assert.ok(results[0].matchedKeywords.includes("chord progression"));
+  assert.ok(results[1].matchedKeywords.includes("cognitive"));
+  assert.equal(pickPaperIndustry(industries, "Music cognition and cognitive psychology of chord progression"), results[0].industry);
+
+  assert.deepEqual(matchPaperIndustries(industries, "unrelated abstract words"), []);
 });
