@@ -67,8 +67,8 @@ const NO_STORE_HEADERS = {
   "Cache-Control": "no-store",
 };
 
-function shouldIncludeDescription(request?: Request): boolean {
-  if (!request?.url) return false;
+function shouldIncludeDescription(request: Request): boolean {
+  if (!request.url) return false;
   try {
     const url = new URL(request.url);
     return url.searchParams
@@ -84,7 +84,7 @@ function shouldIncludeDescription(request?: Request): boolean {
   }
 }
 
-export async function GET(request?: Request) {
+export async function GET(request: Request) {
   const includeDescription = shouldIncludeDescription(request);
   // 読み取り専用・RLS 準拠クライアントのみ使用（管理者キーは使わない）
   const supabase = await createClient();
