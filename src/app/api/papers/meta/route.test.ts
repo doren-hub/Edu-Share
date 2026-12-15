@@ -182,7 +182,7 @@ test("GET /api/papers/meta は読み取り専用で公開列のみ返し、no-st
   const route = loadRouteModule(fakeClient, calls);
   assert.equal(route.dynamic, "force-dynamic");
 
-  const res = await route.GET();
+  const res = await route.GET(new Request("http://localhost:3000/api/papers/meta"));
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("Cache-Control"), "no-store");
   assert.deepEqual(writes, []);
@@ -251,7 +251,7 @@ test("GET /api/papers/meta は 1,000 件を超えても .range() で全件を取
   });
 
   const route = loadRouteModule(fakeClient, calls);
-  const res = await route.GET();
+  const res = await route.GET(new Request("http://localhost:3000/api/papers/meta"));
   assert.equal(res.status, 200);
 
   const body = (await res.json()) as { papers: Array<{ id: string }>; total: number };
@@ -279,7 +279,7 @@ test("GET /api/papers/meta は業界選択肢が空のとき 500 を返す", asy
   });
 
   const route = loadRouteModule(fakeClient, calls);
-  const res = await route.GET();
+  const res = await route.GET(new Request("http://localhost:3000/api/papers/meta"));
   assert.equal(res.status, 500);
   const body = await res.json();
   assert.equal(body.error, "分野選択肢が取得できませんでした");
