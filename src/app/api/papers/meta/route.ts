@@ -52,6 +52,7 @@ export type PaperMetaItem = {
   display_authors: string[];
   has_description: boolean;
   description_length: number;
+  description?: string;
   processing_status: string | null;
   created_at: string | null;
 };
@@ -66,7 +67,25 @@ const NO_STORE_HEADERS = {
   "Cache-Control": "no-store",
 };
 
-export async function GET() {
+function shouldIncludeDescription(request?: Request): boolean {
+  if (!request?.url) return false;
+  try {
+    const url = new URL(request.url);
+    return url.searchParams
+      .getAll("include")
+      .some((value) =>
+        value
+          .split(",")
+          .map((part) => part.trim())
+          .includes("description"),
+      );
+  } catch {
+    return false;
+  }
+}
+
+export async function GET(request?: Request) {
+  const includeDescription = shouldIncludeDescription(request);
   // 読み取り専用・RLS 準拠クライアントのみ使用（管理者キーは使わない）
   const supabase = await createClient();
 
@@ -146,6 +165,7 @@ export async function GET() {
       display_authors: paperAuthorNamesForDisplay(row.paper_authors, sourceName),
       has_description: desc.length > 0,
       description_length: desc.length,
+      ...(includeDescription ? { description: desc } : {}),
       processing_status: row.processing_status ?? null,
       created_at: row.created_at ?? null,
     };

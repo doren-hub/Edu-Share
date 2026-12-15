@@ -297,3 +297,14 @@ npm run audit-paper-meta -- --tsv
 ```
 
 このコマンドは読み取り専用であり、問題が見つかっても終了コード 0 で終了します（接続失敗・時間切れ・HTTP エラー・応答 JSON の形式不正時のみ 0 以外で終了）。見つかった値の修正は自動では行いません。なお、`GET /api/papers/meta` はログイン不要の公開データ（RLS 準拠）のみを返すため、公開されていない準備中の論文は環境によっては含まれません。
+
+- **`npm run suggest-paper-fields`（分野の付け直し提案）**: `GET /api/papers/meta?include=description` から公開済みの論文メタと説明文を読み取り専用で取得し、`match.ts` のキーワード判定で付け直し提案（分野が空の論文、または「医療・健康」→「生命科学」・「物理」→「数学」に該当する論文）を出力します。AI は使わず、DB や R2 への書き込みも行いません。
+
+```sh
+# 既定の TSV 形式で提案を出力（既定は EDU_SHARE_BASE_URL または http://localhost:3000）
+npm run suggest-paper-fields
+
+# 接続先や件数上限を指定、または JSON 形式で出力
+npm run suggest-paper-fields -- --base-url http://localhost:3000 --limit 20
+npm run suggest-paper-fields -- --json
+```

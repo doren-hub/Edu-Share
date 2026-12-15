@@ -26,6 +26,7 @@ export type RemotePaperMetaItem = {
   display_authors: string[];
   has_description: boolean;
   description_length: number;
+  description?: string;
   processing_status: string | null;
   created_at: string | null;
 };
@@ -95,12 +96,14 @@ function isValidPayload(data: unknown): data is RemotePapersMetaPayload {
 
 export async function fetchPapersMeta(opts: {
   baseUrl: string;
+  includeDescription?: boolean;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
 }): Promise<RemotePapersMetaPayload> {
   const fetchFn = opts.fetchImpl ?? fetch;
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const endpoint = `${normalizeBaseUrl(opts.baseUrl)}/api/papers/meta`;
+  const query = opts.includeDescription ? "?include=description" : "";
+  const endpoint = `${normalizeBaseUrl(opts.baseUrl)}/api/papers/meta${query}`;
 
   let res: Response;
   try {
@@ -394,7 +397,7 @@ export function filterFindings(
   return list;
 }
 
-function sanitizeTsvCell(v: string): string {
+export function sanitizeTsvCell(v: string): string {
   return v.replace(/[\t\r\n]+/g, " ");
 }
 
