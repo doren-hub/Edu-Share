@@ -718,7 +718,15 @@ test("ntfy が 2xx 以外またはタイムアウトのときは osascript が�
           reject(signal.reason);
           return;
         }
-        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        // AbortSignal.timeout() はイベントループを保持しないため、偽 fetch 側で ref タイマーを張って
+        // timeoutMs (20 ms) より前にイベントループが空にならないようにする
+        const keepAlive = setTimeout(() => {
+          reject(new Error("expected AbortSignal.timeout to fire before keepAlive"));
+        }, 5_000);
+        signal.addEventListener("abort", () => {
+          clearTimeout(keepAlive);
+          reject(signal.reason);
+        }, { once: true });
       }),
     },
   );
