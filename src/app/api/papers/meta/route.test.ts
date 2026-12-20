@@ -130,7 +130,7 @@ function loadRouteModule(fakeClient: ReturnType<typeof makeFakeSupabase>, calls:
     if (specifier === "@/lib/paper-authors") return paperAuthors;
     throw new Error(`Unexpected import: ${specifier}`);
   }) as {
-    GET: (request?: Request) => Promise<Response>;
+    GET: (request: Request) => Promise<Response>;
     dynamic: string;
     runtime: string;
   };
